@@ -13,10 +13,11 @@ interface PhotoLightboxProps {
   post: WeiboPost;
   initialIndex: number;
   onClose: () => void;
+  onIndexChange?: (index: number) => void;
   onToast: (message: string) => void;
 }
 
-export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLightboxProps) {
+export function PhotoLightbox({ post, initialIndex, onClose, onIndexChange, onToast }: PhotoLightboxProps) {
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, post.photos.length - 1)));
   const [saving, setSaving] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
@@ -28,7 +29,8 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
 
   useEffect(() => {
     setImgFailed(false);
-  }, [index, post.postId]);
+    onIndexChange?.(index);
+  }, [index, onIndexChange, post.postId]);
 
   // Push a history entry so phone/browser Back button closes the photo viewer instead of leaving the app
   useEffect(() => {
@@ -196,6 +198,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
             src={getProxyImageUrl(activePhoto.largeUrl)}
             alt={`${post.actorName} Weibo photo ${index + 1}`}
             referrerPolicy="no-referrer"
+            decoding="async"
             onError={() => setImgFailed(true)}
             className="max-h-full max-w-full object-contain rounded-lg"
           />
@@ -269,6 +272,8 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
                   src={getProxyImageUrl(photo.thumbUrl)}
                   alt={`Thumbnail ${idx + 1}`}
                   referrerPolicy="no-referrer"
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-cover"
                 />
               </button>

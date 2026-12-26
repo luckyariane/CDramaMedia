@@ -18,6 +18,10 @@ interface FeedViewProps {
   alerts: PhotoAlert[];
   lastGlobalCheck: string;
   checkingAll: boolean;
+  filterMode?: 'all' | 'new' | 'photos';
+  selectedActorId?: string;
+  onFilterModeChange?: (mode: 'all' | 'new' | 'photos') => void;
+  onSelectedActorIdChange?: (actorId: string) => void;
   onAddByInput: (input: string) => Promise<void>;
   onOpenLightbox: (post: WeiboPost, photoIndex: number) => void;
   onGoToDiscover: () => void;
@@ -31,6 +35,10 @@ export function FeedView({
   alerts,
   lastGlobalCheck,
   checkingAll,
+  filterMode: controlledFilterMode,
+  selectedActorId: controlledActorId,
+  onFilterModeChange,
+  onSelectedActorIdChange,
   onAddByInput,
   onOpenLightbox,
   onGoToDiscover,
@@ -39,9 +47,14 @@ export function FeedView({
 }: FeedViewProps) {
   const [urlInput, setUrlInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [filterMode, setFilterMode] = useState<'all' | 'new' | 'photos'>('all');
-  const [selectedActorId, setSelectedActorId] = useState<string>('all');
+  const [internalFilterMode, setInternalFilterMode] = useState<'all' | 'new' | 'photos'>('all');
+  const [internalActorId, setInternalActorId] = useState<string>('all');
   const [failedImages, setFailedImages] = useState<Set<string>>(new Set());
+
+  const filterMode = controlledFilterMode ?? internalFilterMode;
+  const setFilterMode = onFilterModeChange ?? setInternalFilterMode;
+  const selectedActorId = controlledActorId ?? internalActorId;
+  const setSelectedActorId = onSelectedActorIdChange ?? setInternalActorId;
 
   const totalPhotos = useMemo(
     () => posts.reduce((acc, p) => acc + p.photos.length, 0),
@@ -325,7 +338,8 @@ export function FeedView({
           {filteredPosts.map((post) => (
             <article
               key={`${post.actorId || post.actorName}_${post.postId}`}
-              className="bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-5 md:p-6 space-y-4"
+              id={`feed-post-${post.actorId || 'local'}-${post.postId}`}
+              className="bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-5 md:p-6 space-y-4 scroll-mt-28"
             >
               {/* Post Header */}
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -401,6 +415,8 @@ export function FeedView({
                             src={getProxyImageUrl(photo.thumbUrl)}
                             alt={`${post.actorName} photo ${idx + 1}`}
                             referrerPolicy="no-referrer"
+                            loading="lazy"
+                            decoding="async"
                             onError={() =>
                               setFailedImages((prev) => new Set(prev).add(photo.id))
                             }

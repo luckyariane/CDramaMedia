@@ -37,8 +37,12 @@ import {
   sendBrowserNotification,
   toSafeFirestoreId,
 } from './lib/weiboUtils';
-
-type NavTab = 'feed' | 'tracked' | 'discover' | 'alerts';
+import {
+  patchSavedUIState,
+  readSavedUIState,
+  type FeedFilterMode,
+  type NavTab,
+} from './lib/viewState';
 
 const LOCAL_STORAGE_KEY = 'cdrama_media_lens_local_v1';
 
@@ -70,7 +74,10 @@ const DEFAULT_SETTINGS: UserSettings = {
 };
 
 function CDramaMediaLensApp() {
-  const [activeTab, setActiveTab] = useState<NavTab>('feed');
+  const initialUIState = useMemo(() => readSavedUIState(), []);
+  const [activeTab, setActiveTab] = useState<NavTab>(initialUIState.activeTab);
+  const [feedFilter, setFeedFilter] = useState<FeedFilterMode>(initialUIState.feedFilter);
+  const [feedActorId, setFeedActorId] = useState<string>(initialUIState.feedActorId);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -92,6 +99,13 @@ function CDramaMediaLensApp() {
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
 
   const toastTimerRef = useRef<number | null>(null);
+  const restoredLightboxRef = useRef(false);
+  const restoredScrollRef = useRef(false);
+  const lastViewedPostDomIdRef = useRef<string | null>(null);
+  const activeTabRef = useRef<NavTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const lightboxOpenRef = useRef(false);
+  lightboxOpenRef.current = Boolean(lightbox);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -101,6 +115,50 @@ function CDramaMediaLensApp() {
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Persist tab & feed filters immediately whenever they change
+  useEffect(() => {
+    patchSavedUIState({ activeTab, feedFilter, feedActorId });
+  }, [activeTab, feedFilter, feedActorId]);
+
+  // Continuously save scroll position (and flush on visibilitychange/pagehide right before iOS switches to Discord)
+  useEffect(() => {
+    let rafId = 0;
+
+    const saveCurrentScroll = () => {
+      if (lightboxOpenRef.current) return;
+      patchSavedUIState({
+        scrollYByTab: { [activeTabRef.current]: window.scrollY || 0 },
+      });
+    };
+
+    const handleScroll = () => {
+      if (lightboxOpenRef.current || rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        saveCurrentScroll();
+      });
+    };
+
+    const handleHide = () => {
+      saveCurrentScroll();
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') handleHide();
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('pagehide', handleHide);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('pagehide', handleHide);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
@@ -579,6 +637,80 @@ function CDramaMediaLensApp() {
     [alerts]
   );
 
+  // Restore exact open photo viewer & scroll position once data loads after an iOS reload
+  useEffect(() => {
+    if (!authReady || syncing) return;
+
+    if (!restoredLightboxRef.current && initialUIState.lightbox && allPosts.length > 0) {
+      const saved = initialUIState.lightbox;
+      const match = allPosts.find(
+        (p) => p.postId === saved.postId && (!saved.actorId || p.actorId === saved.actorId)
+      );
+      restoredLightboxRef.current = true;
+      if (match) {
+        lastViewedPostDomIdRef.current = `feed-post-${match.actorId || 'local'}-${match.postId}`;
+        const safeIdx = Math.max(0, Math.min(saved.index, Math.max(0, match.photos.length - 1)));
+        setLightbox({ post: match, index: safeIdx });
+        return;
+      }
+      patchSavedUIState({ lightbox: null });
+    }
+
+    if (!restoredScrollRef.current && (actors.length > 0 || activeTab !== 'feed')) {
+      const targetY = initialUIState.scrollYByTab[activeTab];
+      if (typeof targetY === 'number' && targetY > 20) {
+        restoredScrollRef.current = true;
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: targetY, behavior: 'auto' });
+        });
+      } else if (allPosts.length > 0 || activeTab !== 'feed') {
+        restoredScrollRef.current = true;
+      }
+    }
+  }, [activeTab, actors.length, allPosts, authReady, initialUIState.lightbox, initialUIState.scrollYByTab, syncing]);
+
+  const handleOpenLightbox = useCallback((post: WeiboPost, index: number) => {
+    lastViewedPostDomIdRef.current = `feed-post-${post.actorId || 'local'}-${post.postId}`;
+    patchSavedUIState({
+      scrollYByTab: { [activeTabRef.current]: window.scrollY || 0 },
+      lightbox: {
+        actorId: post.actorId || '',
+        postId: post.postId,
+        index,
+      },
+    });
+    setLightbox({ post, index });
+  }, []);
+
+  const handleLightboxIndexChange = useCallback((index: number) => {
+    const current = readSavedUIState().lightbox;
+    if (current) {
+      patchSavedUIState({
+        lightbox: { ...current, index },
+      });
+    }
+  }, []);
+
+  const handleCloseLightbox = useCallback(() => {
+    const postDomId = lastViewedPostDomIdRef.current;
+    const savedY = readSavedUIState().scrollYByTab[activeTabRef.current];
+    setLightbox(null);
+    patchSavedUIState({ lightbox: null });
+
+    window.requestAnimationFrame(() => {
+      if (postDomId) {
+        const el = document.getElementById(postDomId);
+        if (el) {
+          el.scrollIntoView({ block: 'center', behavior: 'auto' });
+          return;
+        }
+      }
+      if (typeof savedY === 'number' && savedY > 20) {
+        window.scrollTo({ top: savedY, behavior: 'auto' });
+      }
+    });
+  }, []);
+
   return (
     <div className="min-h-screen bg-[#111113] text-[#F4F4F5] flex flex-col">
       {/* Top Bar Contract: 3-zone row on desktop; compact stacked nav row on mobile */}
@@ -711,8 +843,12 @@ function CDramaMediaLensApp() {
             alerts={alerts}
             lastGlobalCheck={lastGlobalCheck}
             checkingAll={checkingAll}
+            filterMode={feedFilter}
+            selectedActorId={feedActorId}
+            onFilterModeChange={setFeedFilter}
+            onSelectedActorIdChange={setFeedActorId}
             onAddByInput={handleAddByInput}
-            onOpenLightbox={(post, index) => setLightbox({ post, index })}
+            onOpenLightbox={handleOpenLightbox}
             onGoToDiscover={() => setActiveTab('discover')}
             onCheckAll={() => void handleCheckAll()}
             onToast={showToast}
@@ -767,7 +903,8 @@ function CDramaMediaLensApp() {
         <PhotoLightbox
           post={lightbox.post}
           initialIndex={lightbox.index}
-          onClose={() => setLightbox(null)}
+          onClose={handleCloseLightbox}
+          onIndexChange={handleLightboxIndexChange}
           onToast={showToast}
         />
       )}
