@@ -1,5 +1,3 @@
-import JSZip from 'jszip';
-
 export function isSafeHttpUrl(url: string | undefined | null): boolean {
   if (!url) return false;
   try {
@@ -78,48 +76,47 @@ export async function downloadSinglePhoto(photoUrl: string, filename: string): P
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
-export async function downloadPhotosAsZip(
-  items: Array<{ url: string; filename: string }>,
-  zipFilename: string
-): Promise<{ succeeded: number; failed: number }> {
-  const zip = new JSZip();
-  let succeeded = 0;
-  let failed = 0;
+export async function saveSinglePhoto(
+  photoUrl: string,
+  filename: string
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const proxied = getProxyImageUrl(photoUrl, { download: true, filename });
+  if (!proxied) {
+    throw new Error('Invalid image URL.');
+  }
+  const res = await fetch(proxied);
+  if (!res.ok) {
+    throw new Error('Could not save this image right now.');
+  }
+  const blob = await res.blob();
+  const mimeType = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
 
-  for (const item of items) {
-    try {
-      const proxied = getProxyImageUrl(item.url);
-      if (!proxied) {
-        failed += 1;
-        continue;
+  if (typeof File !== 'undefined' && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    const file = new File([blob], filename, { type: mimeType });
+    const canShareFiles =
+      typeof navigator.canShare === 'function' ? navigator.canShare({ files: [file] }) : false;
+    if (canShareFiles) {
+      try {
+        await navigator.share({ files: [file] });
+        return 'shared';
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') {
+          return 'cancelled';
+        }
+        // Fall through to direct download on unexpected share errors
       }
-      const res = await fetch(proxied);
-      if (!res.ok) {
-        failed += 1;
-        continue;
-      }
-      const blob = await res.blob();
-      zip.file(item.filename, blob);
-      succeeded += 1;
-    } catch {
-      failed += 1;
     }
   }
 
-  if (succeeded === 0) {
-    throw new Error('None of the selected images could be downloaded.');
-  }
-
-  const content = await zip.generateAsync({ type: 'blob' });
-  const objectUrl = URL.createObjectURL(content);
+  const objectUrl = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = objectUrl;
-  anchor.download = zipFilename.endsWith('.zip') ? zipFilename : `${zipFilename}.zip`;
+  anchor.download = filename;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-  return { succeeded, failed };
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  return 'downloaded';
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -146,59 +143,6 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export async function copyImageToClipboard(rawUrl: string): Promise<void> {
-  if (
-    typeof ClipboardItem === 'undefined' ||
-    !navigator.clipboard ||
-    typeof navigator.clipboard.write !== 'function'
-  ) {
-    throw new Error('Your browser does not support copying images directly.');
-  }
-
-  const proxiedUrl = getProxyImageUrl(rawUrl);
-  if (!proxiedUrl) {
-    throw new Error('Invalid image URL.');
-  }
-
-  const buildPngBlob = async (): Promise<Blob> => {
-    const res = await fetch(proxiedUrl);
-    if (!res.ok) {
-      throw new Error('Could not load image for copying.');
-    }
-    const blob = await res.blob();
-    if (blob.type === 'image/png') {
-      return blob;
-    }
-    const objectUrl = URL.createObjectURL(blob);
-    try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error('Could not decode image.'));
-        el.src = objectUrl;
-      });
-      const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth || img.width;
-      canvas.height = img.naturalHeight || img.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas unavailable.');
-      ctx.drawImage(img, 0, 0);
-      const pngBlob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, 'image/png')
-      );
-      if (!pngBlob) throw new Error('Could not encode PNG.');
-      return pngBlob;
-    } finally {
-      URL.revokeObjectURL(objectUrl);
-    }
-  };
-
-  // Passing the Promise keeps Safari/Chrome user-gesture clipboard access alive during fetch
-  await navigator.clipboard.write([
-    new ClipboardItem({ 'image/png': buildPngBlob() }),
-  ]);
 }
 
 export function playAlertChime(): void {

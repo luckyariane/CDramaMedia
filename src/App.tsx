@@ -8,6 +8,7 @@ import { TrackedView } from './components/TrackedView';
 import { DiscoverView } from './components/DiscoverView';
 import { AlertsView } from './components/AlertsView';
 import { PhotoLightbox } from './components/PhotoLightbox';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import type {
   CheckActorResponse,
   DiscoveryResult,
@@ -88,8 +89,20 @@ function CDramaMediaLensApp() {
     if (typeof Notification === 'undefined') return 'unsupported';
     return Notification.permission;
   });
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
 
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -567,15 +580,15 @@ function CDramaMediaLensApp() {
   );
 
   return (
-    <div className="min-h-screen bg-[#FAFAF9] text-[#18181B] flex flex-col">
+    <div className="min-h-screen bg-[#111113] text-[#F4F4F5] flex flex-col">
       {/* Top Bar Contract: 3-zone row on desktop; compact stacked nav row on mobile */}
-      <header className="sticky top-0 z-30 bg-[#FAFAF9]/95 backdrop-blur-sm border-b border-[#E5E5E0]">
+      <header className="sticky top-0 z-30 bg-[#111113]/95 backdrop-blur-sm border-b border-[#2C2C33] pt-[env(safe-area-inset-top)]">
         <div className="max-w-[1200px] mx-auto px-4 md:px-8 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-8">
           {/* Zone 1: Brand wordmark only */}
           <button
             type="button"
             onClick={() => setActiveTab('feed')}
-            className="font-display text-lg md:text-xl font-semibold tracking-tight text-[#18181B] whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-lg md:text-xl font-semibold tracking-tight text-[#F4F4F5] whitespace-nowrap shrink-0 cursor-pointer"
           >
             CDrama Media Lens
           </button>
@@ -596,8 +609,8 @@ function CDramaMediaLensApp() {
                   onClick={() => setActiveTab(item.id)}
                   className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
                     active
-                      ? 'text-[#18181B] border-[#C81E1E]'
-                      : 'text-[#57534E] border-transparent hover:text-[#18181B]'
+                      ? 'text-[#F4F4F5] border-[#DC2626]'
+                      : 'text-[#A1A1AA] border-transparent hover:text-[#F4F4F5]'
                   }`}
                 >
                   {item.label}
@@ -611,7 +624,7 @@ function CDramaMediaLensApp() {
             type="button"
             onClick={() => void handleCheckAll()}
             disabled={checkingAll}
-            className="px-3.5 md:px-4 py-2 text-xs font-medium bg-[#18181B] hover:bg-[#27272A] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
+            className="px-3.5 md:px-4 py-2 text-xs font-medium bg-[#F4F4F5] hover:bg-white text-[#111113] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingAll ? 'animate-spin' : ''}`} />
             {checkingAll ? 'Checking...' : 'Check All'}
@@ -620,7 +633,7 @@ function CDramaMediaLensApp() {
 
         {/* Mobile Navigation Row (4 evenly spaced, fully visible links; keeps sticky total <= 100px) */}
         <nav
-          className="md:hidden grid grid-cols-4 border-t border-[#ECECE6] bg-[#FAFAF9]"
+          className="md:hidden grid grid-cols-4 border-t border-[#222228] bg-[#111113]"
           aria-label="Mobile navigation"
         >
           {([
@@ -637,8 +650,8 @@ function CDramaMediaLensApp() {
                 onClick={() => setActiveTab(item.id)}
                 className={`h-11 text-[13px] font-medium transition-colors whitespace-nowrap flex items-center justify-center border-b-2 cursor-pointer ${
                   active
-                    ? 'text-[#18181B] border-[#C81E1E]'
-                    : 'text-[#57534E] border-transparent hover:text-[#18181B]'
+                    ? 'text-[#F4F4F5] border-[#DC2626]'
+                    : 'text-[#A1A1AA] border-transparent hover:text-[#F4F4F5]'
                 }`}
               >
                 {item.label}
@@ -648,39 +661,44 @@ function CDramaMediaLensApp() {
         </nav>
       </header>
 
-      {/* Quiet Workspace Sync Strip (below header, outside Top Bar Contract) */}
-      <div className="border-b border-[#ECECE6] bg-[#F6F5F1]">
-        <div className="max-w-[1200px] mx-auto px-5 md:px-8 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[#57534E]">
-          <div className="flex items-center gap-2">
+      {/* Quiet Workspace Sync & Install Strip (below header, outside Top Bar Contract) */}
+      <div className="border-b border-[#222228] bg-[#16161A]">
+        <div className="max-w-[1200px] mx-auto px-5 md:px-8 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-[#A1A1AA]">
+          <div className="flex flex-wrap items-center gap-2">
             <span>
-              {authReady && user
+              {!isOnline
+                ? 'Offline — showing saved local watchlist'
+                : authReady && user
                 ? `Synced as ${user.displayName || user.email}`
-                : 'Local mode — watchlist and alerts saved in this browser'}
+                : 'Local mode — saved in this browser'}
             </span>
-            {syncing && <span className="text-[#78716C]">· Loading...</span>}
+            {syncing && <span className="text-[#8E8E98]">· Loading...</span>}
           </div>
 
-          {authReady && (
-            user ? (
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="font-medium text-[#57534E] hover:text-[#18181B] flex items-center gap-1 whitespace-nowrap cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign out
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleSignIn}
-                className="font-medium text-[#18181B] hover:text-[#C81E1E] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <Cloud className="w-3.5 h-3.5" />
-                Sign in with Google
-              </button>
-            )
-          )}
+          <div className="flex items-center gap-4">
+            <PWAInstallButton />
+            {authReady && (
+              user ? (
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="font-medium text-[#A1A1AA] hover:text-[#F4F4F5] flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign out
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSignIn}
+                  className="font-medium text-[#F4F4F5] hover:text-[#EF4444] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  Sign in with Google
+                </button>
+              )
+            )}
+          </div>
         </div>
       </div>
 
@@ -737,8 +755,8 @@ function CDramaMediaLensApp() {
       </main>
 
       {/* Quiet Editorial Footer */}
-      <footer className="border-t border-[#E5E5E0] py-6 px-5 md:px-8 mt-auto">
-        <div className="max-w-[1200px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-[#78716C]">
+      <footer className="border-t border-[#222228] py-6 px-5 md:px-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] mt-auto">
+        <div className="max-w-[1200px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-[#8E8E98]">
           <span>CDrama Media Lens — public Weibo photo monitoring without an account.</span>
           <span>Direct feed previews when accessible · public web search fallback</span>
         </div>
@@ -758,7 +776,7 @@ function CDramaMediaLensApp() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-40 max-w-sm bg-[#18181B] text-[#FAFAF9] px-4 py-3 rounded-lg shadow-lg text-xs font-medium leading-relaxed"
+          className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] right-5 z-40 max-w-sm bg-[#232328] border border-[#3F3F46] text-[#F4F4F5] px-4 py-3 rounded-lg shadow-xl text-xs font-medium leading-relaxed"
         >
           {toast}
         </div>

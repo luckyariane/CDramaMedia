@@ -197,6 +197,24 @@ const VERIFIED_ACTORS: CuratedActor[] = [
     description: 'Official studio account for Xiao Zhan covering concerts, events, and film.',
     recentNote: 'Curated editorial galleries and event photo recaps.',
   },
+  {
+    name: 'Hou Minghao',
+    chineseName: '侯明昊',
+    weiboUid: '1831550987',
+    category: 'C-Drama Leads',
+    keywords: ['hou minghao', 'neo hou', '侯明昊', 'c-drama', 'music'],
+    description: 'Actor and singer known for fantasy, mystery, and youth dramas.',
+    recentNote: 'Shares drama stills, variety looks, and personal photography.',
+  },
+  {
+    name: 'Hou Minghao Studio',
+    chineseName: '侯明昊工作室',
+    weiboUid: '5763552342',
+    category: 'Official Studios',
+    keywords: ['hou minghao studio', 'neo hou studio', '侯明昊工作室', 'studio'],
+    description: 'Official studio feed for Hou Minghao featuring event and editorial shoots.',
+    recentNote: 'High-resolution behind-the-scenes portraits and press event sets.',
+  },
 ];
 
 let cachedVisitorCookie: { cookie: string; expiresAt: number } | null = null;
@@ -492,6 +510,173 @@ interface DirectCheckResult {
   posts: ParsedWeiboPost[];
 }
 
+const GENERIC_TAGS = new Set([
+  'c-drama',
+  'cdrama',
+  'film',
+  'music',
+  'stage',
+  'fashion',
+  'editorial',
+  'studio',
+  'studios',
+  'wuxia',
+  'official',
+  'actor',
+  'actors',
+  'actress',
+  'weibo',
+  'account',
+  'accounts',
+  'page',
+  'pages',
+  'hd',
+  'photo',
+  'photos',
+]);
+
+const HAS_CJK_REGEX = /[\u3400-\u9fff]/;
+const chineseNameCache = new Map<string, string>();
+
+interface SearchIntent {
+  raw: string;
+  coreName: string;
+  normalizedCore: string;
+  wantsStudio: boolean;
+  isGeneric: boolean;
+}
+
+function normalizeIdentityText(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/['’]s\b/g, '')
+    .replace(/工作室官微|官方工作室|工作室|官微|官方/g, '')
+    .replace(/\b(official|studio|studios|workshop|agency|weibo|account|accounts|page|pages|photos?|hd)\b/gi, '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseSearchIntent(rawQuery: string): SearchIntent {
+  const raw = rawQuery.trim();
+  const lower = raw.toLowerCase();
+  const wantsStudio = /\b(studio|studios|workshop|official|agency)\b|工作室|官微/i.test(raw);
+  const coreName = raw
+    .replace(/['’]s\b/g, '')
+    .replace(/工作室官微|官方工作室|工作室|官微|官方/g, '')
+    .replace(/\b(official|studio|studios|workshop|agency|weibo|account|accounts|page|pages|photos?|high\s+resolution|active\s+on|popular|top|chinese|drama|magazine|photoshoot|fashion\s+week|editorial|stars?)\b/gi, '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const normalizedCore = coreName.toLowerCase();
+
+  const isGeneric =
+    !raw ||
+    !normalizedCore ||
+    lower.includes('popular chinese') ||
+    lower.includes('active on weibo') ||
+    lower.includes('top chinese') ||
+    lower.includes('official actor studio') ||
+    lower.includes('fashion magazine photoshoot') ||
+    lower.includes('high resolution photos');
+
+  return {
+    raw,
+    coreName,
+    normalizedCore,
+    wantsStudio,
+    isGeneric,
+  };
+}
+
+function extractSimplifiedTitle(rawTitle: string): string {
+  return rawTitle
+    .replace(/\s*[（(][^）)]*[）)]\s*$/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+async function resolveChineseNameViaWikipedia(englishName: string): Promise<string> {
+  const key = englishName.toLowerCase().trim();
+  if (!key || HAS_CJK_REGEX.test(key) || key.length < 2) return '';
+  if (chineseNameCache.has(key)) {
+    return chineseNameCache.get(key) || '';
+  }
+
+  try {
+    const searchRes = await fetchWithTimeout(
+      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+        englishName.trim()
+      )}&format=json&srlimit=2`,
+      { headers: { 'User-Agent': 'CDramaMediaLens/1.0' } },
+      4500
+    );
+    if (!searchRes.ok) return '';
+    const searchJson = (await searchRes.json().catch(() => null)) as {
+      query?: { search?: Array<{ title?: string }> };
+    } | null;
+    const bestTitle = searchJson?.query?.search?.[0]?.title;
+    if (!bestTitle) return '';
+
+    const llRes = await fetchWithTimeout(
+      `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(
+        bestTitle
+      )}&prop=langlinks&lllang=zh&format=json`,
+      { headers: { 'User-Agent': 'CDramaMediaLens/1.0' } },
+      4500
+    );
+    if (!llRes.ok) return '';
+    const llJson = (await llRes.json().catch(() => null)) as {
+      query?: {
+        pages?: Record<string, { langlinks?: Array<{ '*': string }> }>;
+      };
+    } | null;
+    const pages = llJson?.query?.pages ? Object.values(llJson.query.pages) : [];
+    const zhTitleRaw = pages[0]?.langlinks?.[0]?.['*'] || '';
+    if (!zhTitleRaw) return '';
+
+    // Convert Traditional Chinese Wikipedia titles to Simplified Chinese (used by Weibo)
+    let simplified = extractSimplifiedTitle(zhTitleRaw);
+    try {
+      const zhConvRes = await fetchWithTimeout(
+        `https://zh.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(
+          zhTitleRaw
+        )}&variant=zh-hans&format=json`,
+        { headers: { 'User-Agent': 'CDramaMediaLens/1.0' } },
+        3500
+      );
+      if (zhConvRes.ok) {
+        const zhConvJson = (await zhConvRes.json().catch(() => null)) as {
+          query?: {
+            converted?: Array<{ to?: string }>;
+            pages?: Record<string, { title?: string }>;
+          };
+        } | null;
+        const conv = zhConvJson?.query?.converted?.[0]?.to;
+        const pageTitle = zhConvJson?.query?.pages
+          ? Object.values(zhConvJson.query.pages)[0]?.title
+          : '';
+        if (conv && HAS_CJK_REGEX.test(conv)) {
+          simplified = extractSimplifiedTitle(conv);
+        } else if (pageTitle && HAS_CJK_REGEX.test(pageTitle)) {
+          simplified = extractSimplifiedTitle(pageTitle);
+        }
+      }
+    } catch {
+      // Keep original zh title if conversion lookup times out
+    }
+
+    if (chineseNameCache.size >= 200) {
+      const firstKey = chineseNameCache.keys().next().value;
+      if (firstKey) chineseNameCache.delete(firstKey);
+    }
+    chineseNameCache.set(key, simplified);
+    return simplified;
+  } catch {
+    return '';
+  }
+}
+
 async function searchWeiboUsersLive(query: string): Promise<Array<{ uid: string; nick: string; note: string }>> {
   if (!query.trim()) return [];
   const runSearch = async (cookie: string) => {
@@ -536,47 +721,154 @@ async function searchWeiboUsersLive(query: string): Promise<Array<{ uid: string;
   return results || [];
 }
 
+async function smartSearchWeiboUsers(
+  rawQuery: string
+): Promise<Array<{ uid: string; nick: string; note: string }>> {
+  const intent = parseSearchIntent(rawQuery);
+  if (intent.isGeneric) return [];
+
+  const candidateQueries: string[] = [];
+  const pushUnique = (val: string) => {
+    const cleaned = val.trim();
+    if (cleaned && !candidateQueries.includes(cleaned)) {
+      candidateQueries.push(cleaned);
+    }
+  };
+
+  if (HAS_CJK_REGEX.test(intent.raw)) {
+    const coreZh = intent.coreName || intent.raw;
+    if (intent.wantsStudio) {
+      pushUnique(`${coreZh}工作室`);
+      pushUnique(intent.raw);
+      pushUnique(coreZh);
+    } else {
+      pushUnique(intent.raw);
+      pushUnique(coreZh);
+    }
+  } else {
+    const zhName = await resolveChineseNameViaWikipedia(intent.coreName);
+    if (zhName) {
+      if (intent.wantsStudio) {
+        pushUnique(`${zhName}工作室`);
+        pushUnique(zhName);
+      } else {
+        pushUnique(zhName);
+      }
+    }
+    pushUnique(intent.coreName);
+    pushUnique(intent.raw);
+  }
+
+  const seen = new Set<string>();
+  const collected: Array<{ uid: string; nick: string; note: string }> = [];
+
+  for (const q of candidateQueries.slice(0, 3)) {
+    const hits = await searchWeiboUsersLive(q);
+    for (const h of hits) {
+      if (seen.has(h.uid)) continue;
+      seen.add(h.uid);
+      collected.push(h);
+    }
+    // If looking for a studio and we already got exact studio matches, stop early
+    if (
+      intent.wantsStudio &&
+      collected.some((u) => u.nick.includes('工作室') || u.nick.toLowerCase().includes('studio'))
+    ) {
+      break;
+    }
+    // For general name searches, stop once we have solid live matches
+    if (!intent.wantsStudio && collected.length >= 4) {
+      break;
+    }
+  }
+
+  if (intent.wantsStudio) {
+    collected.sort((a, b) => {
+      const aStudio = a.nick.includes('工作室') || a.nick.toLowerCase().includes('studio') ? 1 : 0;
+      const bStudio = b.nick.includes('工作室') || b.nick.toLowerCase().includes('studio') ? 1 : 0;
+      return bStudio - aStudio;
+    });
+  }
+
+  return collected.slice(0, 10);
+}
+
+function scoreCuratedActorMatch(actor: CuratedActor, intent: SearchIntent): number {
+  const core = intent.normalizedCore;
+  if (!core) return 0;
+
+  const actorCoreName = normalizeIdentityText(actor.name);
+  const actorCoreZh = normalizeIdentityText(actor.chineseName);
+  const compactCore = core.replace(/\s+/g, '');
+  const compactName = actorCoreName.replace(/\s+/g, '');
+  const compactZh = actorCoreZh.replace(/\s+/g, '');
+  const isStudioEntry =
+    actor.category === 'Official Studios' ||
+    actor.name.toLowerCase().includes('studio') ||
+    actor.chineseName.includes('工作室');
+
+  let score = 0;
+
+  if (
+    compactName === compactCore ||
+    compactZh === compactCore ||
+    actor.name.toLowerCase() === intent.raw.toLowerCase() ||
+    actor.chineseName.toLowerCase() === intent.raw.toLowerCase()
+  ) {
+    score = 100;
+  } else if (
+    (actorCoreName && (actorCoreName.includes(core) || (core.length >= 3 && core.includes(actorCoreName)))) ||
+    (actorCoreZh && (actorCoreZh.includes(core) || (core.length >= 2 && core.includes(actorCoreZh))))
+  ) {
+    score = 80;
+  } else {
+    // Only check specific identity keywords, NEVER generic words like "studio" or "editorial"
+    const specificKeywords = actor.keywords
+      .map((k) => normalizeIdentityText(k))
+      .filter((k) => k.length >= 2 && !GENERIC_TAGS.has(k));
+
+    if (
+      specificKeywords.some(
+        (k) => k === core || k.replace(/\s+/g, '') === compactCore || k.includes(core) || (k.length >= 4 && core.includes(k))
+      )
+    ) {
+      score = 65;
+    }
+  }
+
+  if (score > 0 && intent.wantsStudio && isStudioEntry) {
+    score += 20;
+  }
+
+  return score;
+}
+
 function matchCuratedActors(query: string, category: string): CuratedActor[] {
-  const q = query.trim().toLowerCase();
+  const intent = parseSearchIntent(query);
   const cat = category.trim().toLowerCase();
-  const isGenericQuery =
-    !q ||
-    q.includes('popular') ||
-    q.includes('active on weibo') ||
-    q.includes('top chinese') ||
-    q.includes('official actor studio') ||
-    q.includes('high resolution');
 
-  let list = VERIFIED_ACTORS;
-  if (cat && cat !== 'all') {
-    const byCat = list.filter(
-      (a) =>
-        a.category.toLowerCase().includes(cat) ||
-        a.keywords.some((k) => cat.includes(k) || k.includes(cat))
-    );
-    if (byCat.length > 0) list = byCat;
+  if (intent.isGeneric) {
+    let list = VERIFIED_ACTORS;
+    if (cat && cat !== 'all') {
+      const byCat = list.filter(
+        (a) =>
+          a.category.toLowerCase().includes(cat) ||
+          a.keywords.some((k) => cat.includes(k) || k.includes(cat))
+      );
+      if (byCat.length > 0) list = byCat;
+    }
+    return list;
   }
 
-  if (!isGenericQuery) {
-    const matched = list.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.chineseName.toLowerCase().includes(q) ||
-        a.description.toLowerCase().includes(q) ||
-        a.keywords.some((k) => q.includes(k) || k.includes(q))
-    );
-    if (matched.length > 0) return matched;
+  // Specific search: strictly match identity (never return unrelated studios/actors!)
+  const scored = VERIFIED_ACTORS.map((actor) => ({
+    actor,
+    score: scoreCuratedActorMatch(actor, intent),
+  }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score);
 
-    // Also try across all categories if query didn't match active tab
-    return VERIFIED_ACTORS.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.chineseName.toLowerCase().includes(q) ||
-        a.keywords.some((k) => q.includes(k) || k.includes(q))
-    );
-  }
-
-  return list;
+  return scored.map((entry) => entry.actor);
 }
 
 async function fetchWeiboAjaxStatus(
@@ -979,15 +1271,15 @@ async function startServer() {
     const parsed = parseWeiboInput(rawInput || hintName);
     const checkedAt = new Date().toISOString();
 
-    // Step 1: Resolve numeric UID directly, from verified catalog, or from live Weibo public search
+    // Step 1: Resolve numeric UID directly, from verified catalog (strict identity match), or via live Weibo + Chinese-name search
     let resolvedUid = parsed.uid || '';
     if (!resolvedUid) {
       const lookupTerm = hintChineseName || parsed.screenName || hintName || parsed.query;
-      const curatedMatch = matchCuratedActors(lookupTerm, 'All')[0];
-      if (curatedMatch) {
-        resolvedUid = curatedMatch.weiboUid;
+      const curatedMatches = matchCuratedActors(lookupTerm, 'All');
+      if (curatedMatches[0] && !parseSearchIntent(lookupTerm).isGeneric) {
+        resolvedUid = curatedMatches[0].weiboUid;
       } else {
-        const liveUsers = await searchWeiboUsersLive(lookupTerm);
+        const liveUsers = await smartSearchWeiboUsers(lookupTerm);
         if (liveUsers[0]?.uid) {
           resolvedUid = liveUsers[0].uid;
         }
@@ -1139,11 +1431,9 @@ Do NOT invent fake URLs or image URLs.`,
     const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 160) : '';
     const category = typeof req.body?.category === 'string' ? req.body.category.trim().slice(0, 60) : 'All';
 
+    const intent = parseSearchIntent(query);
     const curatedMatches = matchCuratedActors(query, category);
-    const liveUsers =
-      query && !query.toLowerCase().includes('popular') && !query.toLowerCase().includes('top chinese')
-        ? await searchWeiboUsersLive(query)
-        : [];
+    const liveUsers = !intent.isGeneric ? await smartSearchWeiboUsers(query) : [];
 
     const seenUids = new Set<string>();
     const combined: Array<{
@@ -1163,12 +1453,15 @@ Do NOT invent fake URLs or image URLs.`,
       if (seenUids.has(u.uid)) continue;
       seenUids.add(u.uid);
       const curatedInfo = VERIFIED_ACTORS.find((a) => a.weiboUid === u.uid);
+      const isStudioNick = u.nick.includes('工作室') || u.nick.toLowerCase().includes('studio');
       combined.push({
         name: curatedInfo?.name || u.nick,
         chineseName: u.nick,
         weiboUid: u.uid,
         profileUrl: `https://weibo.com/u/${u.uid}`,
-        category: curatedInfo?.category || (category !== 'All' ? category : 'C-Drama Leads'),
+        category:
+          curatedInfo?.category ||
+          (isStudioNick ? 'Official Studios' : category !== 'All' ? category : 'C-Drama Leads'),
         description:
           curatedInfo?.description || u.note || `Public Weibo account matching "${query}".`,
         recentNote:
@@ -1178,7 +1471,7 @@ Do NOT invent fake URLs or image URLs.`,
       });
     }
 
-    // Verified curated actors next
+    // Strictly matched curated actors next (for generic browse prompts, returns the category catalog)
     for (const a of curatedMatches) {
       if (seenUids.has(a.weiboUid)) continue;
       seenUids.add(a.weiboUid);

@@ -7,13 +7,13 @@
 }
 
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 html,
 body {
-  background-color: #fafaf9;
-  color: #18181b;
+  background-color: #111113;
+  color: #f4f4f5;
   font-family: var(--font-sans);
 }
 

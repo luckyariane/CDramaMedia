@@ -1,14 +1,12 @@
-import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, FolderDown, Link2, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, ExternalLink, Link2 } from 'lucide-react';
 import type { WeiboPhoto, WeiboPost } from '../types';
 import {
   buildPhotoFilename,
-  copyImageToClipboard,
   copyTextToClipboard,
-  downloadPhotosAsZip,
-  downloadSinglePhoto,
   getProxyImageUrl,
   isSafeHttpUrl,
+  saveSinglePhoto,
 } from '../lib/weiboUtils';
 
 interface PhotoLightboxProps {
@@ -20,10 +18,11 @@ interface PhotoLightboxProps {
 
 export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLightboxProps) {
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, post.photos.length - 1)));
-  const [downloading, setDownloading] = useState(false);
-  const [copyingImage, setCopyingImage] = useState(false);
-  const [zipping, setZipping] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const closedViaPopRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const activePhoto: WeiboPhoto | undefined = post.photos[index];
 
@@ -31,9 +30,45 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
     setImgFailed(false);
   }, [index, post.postId]);
 
+  // Push a history entry so phone/browser Back button closes the photo viewer instead of leaving the app
+  useEffect(() => {
+    let active = true;
+    const state = { cdramaLightbox: true };
+    try {
+      window.history.pushState(state, '');
+    } catch {
+      // Ignore history restrictions in sandboxed environments
+    }
+
+    const handlePopState = () => {
+      if (!active) return;
+      closedViaPopRef.current = true;
+      onCloseRef.current();
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      active = false;
+      window.removeEventListener('popstate', handlePopState);
+      if (!closedViaPopRef.current) {
+        try {
+          if ((window.history.state as { cdramaLightbox?: boolean } | null)?.cdramaLightbox) {
+            window.history.back();
+          }
+        } catch {
+          // Ignore
+        }
+      }
+    };
+  }, []);
+
+  const handleClose = useCallback(() => {
+    onCloseRef.current();
+  }, []);
+
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') handleClose();
       if (e.key === 'ArrowRight' && post.photos.length > 1) {
         setIndex((prev) => (prev + 1) % post.photos.length);
       }
@@ -43,40 +78,23 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose, post.photos.length]);
+  }, [handleClose, post.photos.length]);
 
-  const handleDownloadCurrent = async () => {
+  const handleSaveCurrent = async () => {
     if (!activePhoto) return;
-    setDownloading(true);
+    setSaving(true);
     try {
       const filename = buildPhotoFilename(post.actorName, post.postId, index);
-      await downloadSinglePhoto(activePhoto.largeUrl, filename);
-      onToast(`Saved ${filename}`);
+      const result = await saveSinglePhoto(activePhoto.largeUrl, filename);
+      if (result === 'downloaded') {
+        onToast(`Saved ${filename}`);
+      } else if (result === 'shared') {
+        onToast('Shared photo — choose Save Image or an app.');
+      }
     } catch {
-      onToast('Could not download this photo. Try opening the source post.');
+      onToast('Could not save this photo. Try opening the source post.');
     } finally {
-      setDownloading(false);
-    }
-  };
-
-  const handleDownloadAll = async () => {
-    setZipping(true);
-    try {
-      const items = post.photos.map((p, i) => ({
-        url: p.largeUrl,
-        filename: buildPhotoFilename(post.actorName, post.postId, i),
-      }));
-      const zipName = `${post.actorName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${post.postId}.zip`;
-      const result = await downloadPhotosAsZip(items, zipName);
-      onToast(
-        result.failed > 0
-          ? `Downloaded ${result.succeeded} photos (${result.failed} skipped).`
-          : `Downloaded all ${result.succeeded} photos as ZIP.`
-      );
-    } catch {
-      onToast('Batch download failed. Try saving individual photos.');
-    } finally {
-      setZipping(false);
+      setSaving(false);
     }
   };
 
@@ -97,54 +115,43 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
     );
   };
 
-  const handleCopyImage = async () => {
-    if (!activePhoto) return;
-    setCopyingImage(true);
-    try {
-      await copyImageToClipboard(activePhoto.largeUrl);
-      onToast('Image copied — press Ctrl+V in Discord to paste.');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not copy image.';
-      onToast(msg);
-    } finally {
-      setCopyingImage(false);
-    }
-  };
-
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#18181B]/95 text-[#FAFAF9] flex flex-col"
+      className="fixed inset-0 z-50 bg-[#0E0E10] text-[#F4F4F5] flex flex-col"
       role="dialog"
       aria-modal="true"
       aria-label={`${post.actorName} photo viewer`}
     >
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 md:px-5 py-3.5 border-b border-white/10">
-        <div className="min-w-0">
-          <div className="font-display text-lg font-semibold truncate">{post.actorName}</div>
-          <div className="text-xs text-white/65 flex items-center gap-2 font-mono-tabular">
-            <span>{post.postedAt}</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Photo {index + 1} of {post.photos.length}
-            </span>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+      {/* Top Bar with safe-area padding and prominent Back button */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 md:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-white/10 bg-[#141418]">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
-            onClick={() => void handleCopyImage()}
-            disabled={!activePhoto || copyingImage}
-            className="px-3.5 py-2 text-xs font-medium bg-[#C81E1E] hover:bg-[#A81818] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            onClick={handleClose}
+            aria-label="Back to feed"
+            className="min-h-[44px] px-3.5 py-2 text-sm font-medium bg-white/14 hover:bg-white/24 active:bg-white/30 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Copy className="w-3.5 h-3.5" />
-            {copyingImage ? 'Copying...' : 'Copy Image'}
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
           </button>
+          <div className="min-w-0">
+            <div className="font-display text-base md:text-lg font-semibold truncate">{post.actorName}</div>
+            <div className="text-xs text-white/65 flex items-center gap-2 font-mono-tabular">
+              <span className="truncate">{post.postedAt}</span>
+              <span aria-hidden="true">·</span>
+              <span className="whitespace-nowrap">
+                {index + 1} / {post.photos.length}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => void handleCopyCurrent()}
             disabled={!activePhoto}
-            className="px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="min-h-[40px] px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Link2 className="w-3.5 h-3.5" />
             Copy Link
@@ -153,51 +160,32 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
             <button
               type="button"
               onClick={() => void handleCopyAll()}
-              className="px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" />
               Copy All ({post.photos.length})
             </button>
           )}
-          {post.photos.length > 1 && (
-            <button
-              type="button"
-              onClick={handleDownloadAll}
-              disabled={zipping}
-              className="px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <FolderDown className="w-3.5 h-3.5" />
-              {zipping ? 'Bundling...' : `Download Set`}
-            </button>
-          )}
           <button
             type="button"
-            onClick={handleDownloadCurrent}
-            disabled={downloading || !activePhoto}
-            className="px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            onClick={() => void handleSaveCurrent()}
+            disabled={saving || !activePhoto}
+            className="min-h-[40px] px-3.5 py-2 text-xs font-medium bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            {downloading ? 'Saving...' : 'Download'}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close viewer"
-            className="p-2 rounded-lg text-white/75 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
+            {saving ? 'Saving...' : 'Save Photo'}
           </button>
         </div>
       </div>
 
       {/* Main Image Viewport */}
-      <div className="flex-1 relative flex items-center justify-center p-4 md:p-8 min-h-0">
+      <div className="flex-1 relative flex items-center justify-center p-3 md:p-8 min-h-0">
         {post.photos.length > 1 && (
           <button
             type="button"
             onClick={() => setIndex((prev) => (prev - 1 + post.photos.length) % post.photos.length)}
             aria-label="Previous photo"
-            className="absolute left-3 md:left-6 z-10 p-3 rounded-full bg-black/45 hover:bg-black/70 text-white transition-colors cursor-pointer"
+            className="absolute left-2.5 md:left-6 z-10 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-black/55 hover:bg-black/80 text-white transition-colors cursor-pointer"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
@@ -209,7 +197,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
             alt={`${post.actorName} Weibo photo ${index + 1}`}
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className="max-h-full max-w-full object-contain rounded-lg select-none"
+            className="max-h-full max-w-full object-contain rounded-lg"
           />
         ) : (
           <div className="max-w-sm w-full aspect-[4/3] rounded-xl border border-white/15 bg-white/5 flex flex-col items-center justify-center p-6 text-center gap-3">
@@ -235,7 +223,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
             type="button"
             onClick={() => setIndex((prev) => (prev + 1) % post.photos.length)}
             aria-label="Next photo"
-            className="absolute right-3 md:right-6 z-10 p-3 rounded-full bg-black/45 hover:bg-black/70 text-white transition-colors cursor-pointer"
+            className="absolute right-2.5 md:right-6 z-10 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-black/55 hover:bg-black/80 text-white transition-colors cursor-pointer"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
@@ -243,11 +231,16 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
       </div>
 
       {/* Caption & Thumbnail Strip */}
-      <div className="border-t border-white/10 px-5 py-4 space-y-3 bg-[#18181B]">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 max-w-5xl mx-auto">
-          <p className="text-sm text-white/80 line-clamp-2 max-w-3xl leading-relaxed">
-            {post.text}
-          </p>
+      <div className="border-t border-white/10 px-4 md:px-5 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3 bg-[#141418]">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 max-w-5xl mx-auto">
+          <div className="space-y-1 min-w-0 max-w-3xl">
+            <p className="text-sm text-white/85 line-clamp-2 leading-relaxed">
+              {post.text}
+            </p>
+            <p className="text-[11px] text-white/50">
+              Press and hold or tap the photo to copy · Tap Save Photo to share or save to Photos
+            </p>
+          </div>
           {isSafeHttpUrl(post.postUrl) && (
             <a
               href={post.postUrl}
@@ -269,7 +262,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
                 type="button"
                 onClick={() => setIndex(idx)}
                 className={`w-12 h-12 rounded-md overflow-hidden shrink-0 transition-opacity cursor-pointer ${
-                  idx === index ? 'ring-2 ring-[#C81E1E] opacity-100' : 'opacity-45 hover:opacity-80'
+                  idx === index ? 'ring-2 ring-[#DC2626] opacity-100' : 'opacity-45 hover:opacity-80'
                 }`}
               >
                 <img

@@ -1,15 +1,13 @@
 import { useMemo, useState } from 'react';
-import { Copy, Download, ExternalLink, FolderDown, Link2, Plus, RefreshCw } from 'lucide-react';
+import { Download, ExternalLink, Link2, Plus, RefreshCw } from 'lucide-react';
 import type { PhotoAlert, TrackedActor, WeiboPost } from '../types';
 import {
   buildPhotoFilename,
-  copyImageToClipboard,
   copyTextToClipboard,
-  downloadPhotosAsZip,
-  downloadSinglePhoto,
   formatRelativeTime,
   getProxyImageUrl,
   isSafeHttpUrl,
+  saveSinglePhoto,
 } from '../lib/weiboUtils';
 
 const HERO_STUDIO_URL = '/src/assets/images/hero_editorial_studio_1798305249843.jpg';
@@ -43,7 +41,6 @@ export function FeedView({
   const [submitting, setSubmitting] = useState(false);
   const [filterMode, setFilterMode] = useState<'all' | 'new' | 'photos'>('all');
   const [selectedActorId, setSelectedActorId] = useState<string>('all');
-  const [zippingPostId, setZippingPostId] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Set<string>>(new Set());
 
   const totalPhotos = useMemo(
@@ -76,29 +73,7 @@ export function FeedView({
     }
   };
 
-  const handleDownloadPostZip = async (post: WeiboPost) => {
-    if (post.photos.length === 0) return;
-    setZippingPostId(post.postId);
-    try {
-      const items = post.photos.map((photo, idx) => ({
-        url: photo.largeUrl,
-        filename: buildPhotoFilename(post.actorName, post.postId, idx),
-      }));
-      const zipName = `${post.actorName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${post.postId}.zip`;
-      const result = await downloadPhotosAsZip(items, zipName);
-      onToast(
-        result.failed > 0
-          ? `Downloaded ${result.succeeded} photos (${result.failed} skipped).`
-          : `Saved all ${result.succeeded} photos as ZIP.`
-      );
-    } catch {
-      onToast('Could not bundle photos for this post.');
-    } finally {
-      setZippingPostId(null);
-    }
-  };
-
-  const handleSingleDownload = async (
+  const handleSingleSave = async (
     e: React.MouseEvent,
     post: WeiboPost,
     idx: number,
@@ -107,10 +82,14 @@ export function FeedView({
     e.stopPropagation();
     try {
       const filename = buildPhotoFilename(post.actorName, post.postId, idx);
-      await downloadSinglePhoto(url, filename);
-      onToast(`Saved ${filename}`);
+      const result = await saveSinglePhoto(url, filename);
+      if (result === 'downloaded') {
+        onToast(`Saved ${filename}`);
+      } else if (result === 'shared') {
+        onToast('Shared photo — choose Save Image or an app.');
+      }
     } catch {
-      onToast('Could not download this photo.');
+      onToast('Could not save this photo.');
     }
   };
 
@@ -141,18 +120,6 @@ export function FeedView({
     onToast(ok ? 'Copied direct photo link.' : 'Could not copy link.');
   };
 
-  const handleCopySingleImage = async (e: React.MouseEvent, url: string) => {
-    e.stopPropagation();
-    onToast('Copying image...');
-    try {
-      await copyImageToClipboard(url);
-      onToast('Image copied — press Ctrl+V in Discord to paste.');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not copy image.';
-      onToast(msg);
-    }
-  };
-
   // Empty Onboarding State: Editorial Split Hero
   if (actors.length === 0) {
     return (
@@ -160,14 +127,14 @@ export function FeedView({
         <section className="grid lg:grid-cols-12 gap-8 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-between gap-8 py-2">
             <div className="space-y-5">
-              <p className="text-xs font-medium text-[#78716C] tracking-wide">
+              <p className="text-xs font-medium text-[#8E8E98] tracking-wide">
                 Account-free public Weibo monitoring
               </p>
-              <h1 className="font-display text-[clamp(2.25rem,4vw,3.5rem)] leading-[1.08] font-semibold tracking-tight text-balance">
+              <h1 className="font-display text-[clamp(2.25rem,4vw,3.5rem)] leading-[1.08] font-semibold tracking-tight text-balance text-[#F4F4F5]">
                 Follow actor photos without a Weibo login
               </h1>
-              <p className="text-[15px] text-[#57534E] leading-relaxed max-w-xl">
-                Paste any public Weibo profile link or discover popular actors to track new photo shoots, receive alerts when fresh posts appear, and download full-resolution sets directly.
+              <p className="text-[15px] text-[#A1A1AA] leading-relaxed max-w-xl">
+                Paste any public Weibo profile link or discover popular actors to track new photo shoots, receive alerts when fresh posts appear, and save or share individual photos directly.
               </p>
             </div>
 
@@ -178,23 +145,23 @@ export function FeedView({
                   value={urlInput}
                   onChange={(e) => setUrlInput(e.target.value)}
                   placeholder="Paste weibo.com/u/... URL, UID, or actor name"
-                  className="flex-1 min-w-0 px-4 py-3 text-sm bg-white border border-[#E5E5E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C81E1E]/20 focus:border-[#C81E1E]"
+                  className="flex-1 min-w-0 px-4 py-3 text-sm bg-[#1A1A1E] text-[#F4F4F5] placeholder-[#71717A] border border-[#2C2C33] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]/30 focus:border-[#DC2626]"
                 />
                 <button
                   type="submit"
                   disabled={submitting || !urlInput.trim()}
-                  className="px-5 py-3 text-sm font-medium bg-[#C81E1E] hover:bg-[#A81818] text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
+                  className="px-5 py-3 text-sm font-medium bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
                 >
                   <Plus className="w-4 h-4" />
                   {submitting ? 'Checking...' : 'Track & Check'}
                 </button>
               </form>
 
-              <div className="flex flex-wrap items-center gap-4 text-xs text-[#57534E]">
+              <div className="flex flex-wrap items-center gap-4 text-xs text-[#A1A1AA]">
                 <button
                   type="button"
                   onClick={onGoToDiscover}
-                  className="font-medium text-[#18181B] underline underline-offset-4 hover:text-[#C81E1E] cursor-pointer"
+                  className="font-medium text-[#F4F4F5] underline underline-offset-4 hover:text-[#EF4444] cursor-pointer"
                 >
                   Browse popular actors instead
                 </button>
@@ -204,7 +171,7 @@ export function FeedView({
             </div>
           </div>
 
-          <div className="lg:col-span-6 rounded-2xl overflow-hidden border border-[#E5E5E0] bg-[#EFECE6] min-h-[300px]">
+          <div className="lg:col-span-6 rounded-2xl overflow-hidden border border-[#2C2C33] bg-[#1A1A1E] min-h-[300px]">
             <img
               src={HERO_STUDIO_URL}
               alt="Minimalist 35mm camera and contact sheet prints on warm travertine stone"
@@ -215,26 +182,26 @@ export function FeedView({
         </section>
 
         {/* 3-Step Workflow Strip below Hero Split */}
-        <section className="grid md:grid-cols-3 gap-6 pt-6 border-t border-[#E5E5E0]">
+        <section className="grid md:grid-cols-3 gap-6 pt-6 border-t border-[#2C2C33]">
           <div className="space-y-1.5">
-            <div className="text-xs font-mono-tabular text-[#78716C]">01. Track or discover</div>
-            <h2 className="font-display text-lg font-semibold">No account required</h2>
-            <p className="text-sm text-[#57534E] leading-relaxed">
+            <div className="text-xs font-mono-tabular text-[#8E8E98]">01. Track or discover</div>
+            <h2 className="font-display text-lg font-semibold text-[#F4F4F5]">No account required</h2>
+            <p className="text-sm text-[#A1A1AA] leading-relaxed">
               Add a direct Weibo URL or find actors by name, drama title, or official studio page.
             </p>
           </div>
           <div className="space-y-1.5">
-            <div className="text-xs font-mono-tabular text-[#78716C]">02. New photo alerts</div>
-            <h2 className="font-display text-lg font-semibold">Instant change checks</h2>
-            <p className="text-sm text-[#57534E] leading-relaxed">
+            <div className="text-xs font-mono-tabular text-[#8E8E98]">02. New photo alerts</div>
+            <h2 className="font-display text-lg font-semibold text-[#F4F4F5]">Instant change checks</h2>
+            <p className="text-sm text-[#A1A1AA] leading-relaxed">
               Compare every check against previously seen posts and trigger in-app or browser notifications.
             </p>
           </div>
           <div className="space-y-1.5">
-            <div className="text-xs font-mono-tabular text-[#78716C]">03. Direct downloads</div>
-            <h2 className="font-display text-lg font-semibold">Single shots or ZIP sets</h2>
-            <p className="text-sm text-[#57534E] leading-relaxed">
-              Preview direct Weibo image sets in a crisp lightbox and save individual frames or full galleries in one click.
+            <div className="text-xs font-mono-tabular text-[#8E8E98]">03. Direct saving &amp; links</div>
+            <h2 className="font-display text-lg font-semibold text-[#F4F4F5]">Single photos, no ZIPs</h2>
+            <p className="text-sm text-[#A1A1AA] leading-relaxed">
+              Preview direct Weibo photos full-screen, save or share individual frames to Photos, or copy links for Discord.
             </p>
           </div>
         </section>
@@ -248,19 +215,19 @@ export function FeedView({
       {/* Compact Command Strip */}
       <form
         onSubmit={handleQuickAdd}
-        className="flex flex-col sm:flex-row gap-2.5 bg-white border border-[#E5E5E0] rounded-xl p-3"
+        className="flex flex-col sm:flex-row gap-2.5 bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-3"
       >
         <input
           type="text"
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
           placeholder="Add another actor: paste weibo.com/u/... URL, UID, or name"
-          className="flex-1 min-w-0 px-3.5 py-2 text-sm bg-transparent focus:outline-none"
+          className="flex-1 min-w-0 px-3.5 py-2 text-sm bg-transparent text-[#F4F4F5] placeholder-[#71717A] focus:outline-none"
         />
         <button
           type="submit"
           disabled={submitting || !urlInput.trim()}
-          className="px-4 py-2 text-sm font-medium bg-[#18181B] hover:bg-[#27272A] text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          className="px-4 py-2 text-sm font-medium bg-[#F4F4F5] hover:bg-white text-[#111113] rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           <Plus className="w-4 h-4" />
           {submitting ? 'Checking...' : 'Add & Check'}
@@ -268,28 +235,28 @@ export function FeedView({
       </form>
 
       {/* 4-Column Unboxed Summary Metrics */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-b border-[#E5E5E0] pb-6">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-b border-[#2C2C33] pb-6">
         <div className="space-y-1">
-          <div className="text-xs text-[#78716C]">Tracked accounts</div>
-          <div className="font-display text-3xl font-semibold font-mono-tabular">
+          <div className="text-xs text-[#8E8E98]">Tracked accounts</div>
+          <div className="font-display text-3xl font-semibold font-mono-tabular text-[#F4F4F5]">
             {actors.length}
           </div>
         </div>
         <div className="space-y-1">
-          <div className="text-xs text-[#78716C]">Photos captured</div>
-          <div className="font-display text-3xl font-semibold font-mono-tabular">
+          <div className="text-xs text-[#8E8E98]">Photos captured</div>
+          <div className="font-display text-3xl font-semibold font-mono-tabular text-[#F4F4F5]">
             {totalPhotos}
           </div>
         </div>
         <div className="space-y-1">
-          <div className="text-xs text-[#78716C]">Unread alerts</div>
-          <div className={`font-display text-3xl font-semibold font-mono-tabular ${unreadAlerts > 0 ? 'text-[#C81E1E]' : ''}`}>
+          <div className="text-xs text-[#8E8E98]">Unread alerts</div>
+          <div className={`font-display text-3xl font-semibold font-mono-tabular ${unreadAlerts > 0 ? 'text-[#EF4444]' : 'text-[#F4F4F5]'}`}>
             {unreadAlerts}
           </div>
         </div>
         <div className="space-y-1">
-          <div className="text-xs text-[#78716C]">Last check</div>
-          <div className="font-display text-xl font-semibold leading-9 truncate">
+          <div className="text-xs text-[#8E8E98]">Last check</div>
+          <div className="font-display text-xl font-semibold leading-9 truncate text-[#F4F4F5]">
             {lastGlobalCheck ? formatRelativeTime(lastGlobalCheck) : 'Ready'}
           </div>
         </div>
@@ -297,7 +264,7 @@ export function FeedView({
 
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-1 p-1 bg-[#F3F3EF] rounded-lg">
+        <div className="flex items-center gap-1 p-1 bg-[#1A1A1E] border border-[#2C2C33] rounded-lg">
           {([
             { id: 'all', label: 'All updates' },
             { id: 'new', label: 'New only' },
@@ -309,8 +276,8 @@ export function FeedView({
               onClick={() => setFilterMode(tab.id)}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 filterMode === tab.id
-                  ? 'bg-white text-[#18181B] shadow-xs'
-                  : 'text-[#57534E] hover:text-[#18181B]'
+                  ? 'bg-[#2C2C33] text-[#F4F4F5]'
+                  : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
               }`}
             >
               {tab.label}
@@ -323,7 +290,7 @@ export function FeedView({
             value={selectedActorId}
             onChange={(e) => setSelectedActorId(e.target.value)}
             aria-label="Filter by actor"
-            className="px-3 py-1.5 text-xs font-medium bg-white border border-[#E5E5E0] rounded-lg text-[#18181B] focus:outline-none cursor-pointer"
+            className="px-3 py-1.5 text-xs font-medium bg-[#1A1A1E] border border-[#2C2C33] rounded-lg text-[#F4F4F5] focus:outline-none cursor-pointer"
           >
             <option value="all">All actors</option>
             {actors.map((a) => (
@@ -337,7 +304,7 @@ export function FeedView({
             type="button"
             onClick={onCheckAll}
             disabled={checkingAll}
-            className="px-3 py-1.5 text-xs font-medium bg-white border border-[#E5E5E0] hover:bg-[#F3F3EF] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            className="px-3 py-1.5 text-xs font-medium bg-[#1A1A1E] border border-[#2C2C33] hover:bg-[#232328] text-[#F4F4F5] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingAll ? 'animate-spin' : ''}`} />
             Refresh
@@ -347,9 +314,9 @@ export function FeedView({
 
       {/* Updates & Photo Gallery */}
       {filteredPosts.length === 0 ? (
-        <div className="bg-white border border-[#E5E5E0] rounded-xl p-10 text-center space-y-2">
-          <h2 className="font-display text-xl font-semibold">No matching posts yet</h2>
-          <p className="text-sm text-[#57534E]">
+        <div className="bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-10 text-center space-y-2">
+          <h2 className="font-display text-xl font-semibold text-[#F4F4F5]">No matching posts yet</h2>
+          <p className="text-sm text-[#A1A1AA]">
             Try switching filters or run a check to pull the latest public updates.
           </p>
         </div>
@@ -358,19 +325,19 @@ export function FeedView({
           {filteredPosts.map((post) => (
             <article
               key={`${post.actorId || post.actorName}_${post.postId}`}
-              className="bg-white border border-[#E5E5E0] rounded-xl p-5 md:p-6 space-y-4"
+              className="bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-5 md:p-6 space-y-4"
             >
               {/* Post Header */}
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#78716C]">
-                    <span className="font-display text-lg font-semibold text-[#18181B]">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#8E8E98]">
+                    <span className="font-display text-lg font-semibold text-[#F4F4F5]">
                       {post.actorName}
                     </span>
                     {post.isNew && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="font-medium text-[#C81E1E]">New</span>
+                        <span className="font-medium text-[#EF4444]">New</span>
                       </>
                     )}
                     <span aria-hidden="true">·</span>
@@ -380,7 +347,7 @@ export function FeedView({
                       {post.sourceMode === 'direct' ? 'Direct Weibo feed' : 'Public web index'}
                     </span>
                   </div>
-                  <p className="text-sm text-[#57534E] leading-relaxed max-w-3xl">
+                  <p className="text-sm text-[#A1A1AA] leading-relaxed max-w-3xl">
                     {post.text}
                   </p>
                 </div>
@@ -390,23 +357,10 @@ export function FeedView({
                     <button
                       type="button"
                       onClick={() => void handleCopyPostLinks(post)}
-                      className="px-3 py-1.5 text-xs font-medium text-[#18181B] bg-[#F3F3EF] hover:bg-[#E7E5DE] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                      className="px-3 py-1.5 text-xs font-medium text-[#F4F4F5] bg-[#232328] hover:bg-[#2C2C33] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <Link2 className="w-3.5 h-3.5" />
                       {post.photos.length > 1 ? `Copy Links (${post.photos.length})` : 'Copy Link'}
-                    </button>
-                  )}
-                  {post.photos.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadPostZip(post)}
-                      disabled={zippingPostId === post.postId}
-                      className="px-3 py-1.5 text-xs font-medium bg-[#18181B] hover:bg-[#27272A] text-white rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                    >
-                      <FolderDown className="w-3.5 h-3.5" />
-                      {zippingPostId === post.postId
-                        ? 'Bundling...'
-                        : `Download (${post.photos.length})`}
                     </button>
                   )}
                   {isSafeHttpUrl(post.postUrl) && (
@@ -414,7 +368,7 @@ export function FeedView({
                       href={post.postUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-3 py-1.5 text-xs font-medium text-[#57534E] hover:text-[#18181B] border border-[#E5E5E0] hover:bg-[#F3F3EF] rounded-lg flex items-center gap-1 whitespace-nowrap"
+                      className="px-3 py-1.5 text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] border border-[#2C2C33] hover:bg-[#232328] rounded-lg flex items-center gap-1 whitespace-nowrap"
                     >
                       {post.sourceMode === 'direct' ? 'Open post' : 'View source'}
                       <ExternalLink className="w-3.5 h-3.5" />
@@ -440,7 +394,7 @@ export function FeedView({
                       <div
                         key={photo.id}
                         onClick={() => onOpenLightbox(post, idx)}
-                        className="group relative aspect-[4/5] rounded-lg overflow-hidden bg-[#F3F3EF] cursor-pointer"
+                        className="group relative aspect-[4/5] rounded-lg overflow-hidden bg-[#232328] cursor-pointer"
                       >
                         {!failed ? (
                           <img
@@ -453,37 +407,29 @@ export function FeedView({
                             className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                           />
                         ) : (
-                          <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center text-xs text-[#78716C]">
+                          <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center text-xs text-[#8E8E98]">
                             <span>Photo {idx + 1}</span>
                             <span className="mt-1 underline">Open source</span>
                           </div>
                         )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end justify-between p-2.5">
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end justify-between p-2.5">
                           <span className="text-[11px] font-mono-tabular text-white">
                             {idx + 1}/{post.photos.length}
                           </span>
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={(e) => void handleCopySingleImage(e, photo.largeUrl)}
-                              title="Copy image to paste in Discord"
-                              className="p-1.5 rounded-md bg-white/90 hover:bg-white text-[#18181B] cursor-pointer"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
                               onClick={(e) => void handleCopySingleLink(e, photo.largeUrl)}
                               title="Copy direct photo link"
-                              className="p-1.5 rounded-md bg-white/90 hover:bg-white text-[#18181B] cursor-pointer"
+                              className="p-1.5 rounded-md bg-black/75 hover:bg-black text-white cursor-pointer"
                             >
                               <Link2 className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
-                              onClick={(e) => handleSingleDownload(e, post, idx, photo.largeUrl)}
-                              title="Download photo"
-                              className="p-1.5 rounded-md bg-white/90 hover:bg-white text-[#18181B] cursor-pointer"
+                              onClick={(e) => void handleSingleSave(e, post, idx, photo.largeUrl)}
+                              title="Save photo"
+                              className="p-1.5 rounded-md bg-black/75 hover:bg-black text-white cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5" />
                             </button>
@@ -494,12 +440,12 @@ export function FeedView({
                   })}
                 </div>
               ) : (
-                <div className="text-xs text-[#78716C] pt-3 border-t border-[#F0EFEA] flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-[#8E8E98] pt-3 border-t border-[#222228] flex flex-wrap items-center justify-between gap-2">
                   <span>
                     Indexed via {post.citationTitle || 'public web search'} — open the link to inspect and save original full-resolution photos on Weibo.
                   </span>
                   {post.photoCount > 0 && (
-                    <span className="font-mono-tabular text-[#57534E]">
+                    <span className="font-mono-tabular text-[#A1A1AA]">
                       ~{post.photoCount} photos mentioned
                     </span>
                   )}
