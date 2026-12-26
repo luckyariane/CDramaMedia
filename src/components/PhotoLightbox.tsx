@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, ExternalLink, FolderDown, Link2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, FolderDown, Link2, X } from 'lucide-react';
 import type { WeiboPhoto, WeiboPost } from '../types';
 import {
   buildPhotoFilename,
+  copyImageToClipboard,
   copyTextToClipboard,
   downloadPhotosAsZip,
   downloadSinglePhoto,
@@ -20,6 +21,7 @@ interface PhotoLightboxProps {
 export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLightboxProps) {
   const [index, setIndex] = useState(Math.max(0, Math.min(initialIndex, post.photos.length - 1)));
   const [downloading, setDownloading] = useState(false);
+  const [copyingImage, setCopyingImage] = useState(false);
   const [zipping, setZipping] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -95,6 +97,20 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
     );
   };
 
+  const handleCopyImage = async () => {
+    if (!activePhoto) return;
+    setCopyingImage(true);
+    try {
+      await copyImageToClipboard(activePhoto.largeUrl);
+      onToast('Image copied — press Ctrl+V in Discord to paste.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not copy image.';
+      onToast(msg);
+    } finally {
+      setCopyingImage(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-[#18181B]/95 text-[#FAFAF9] flex flex-col"
@@ -115,6 +131,15 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleCopyImage()}
+            disabled={!activePhoto || copyingImage}
+            className="px-3.5 py-2 text-xs font-medium bg-[#C81E1E] hover:bg-[#A81818] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            {copyingImage ? 'Copying...' : 'Copy Image'}
+          </button>
           <button
             type="button"
             onClick={() => void handleCopyCurrent()}
@@ -149,7 +174,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
             type="button"
             onClick={handleDownloadCurrent}
             disabled={downloading || !activePhoto}
-            className="px-3.5 py-2 text-xs font-medium bg-[#C81E1E] hover:bg-[#A81818] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
             {downloading ? 'Saving...' : 'Download'}

@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Download, ExternalLink, FolderDown, Link2, Plus, RefreshCw } from 'lucide-react';
+import { Copy, Download, ExternalLink, FolderDown, Link2, Plus, RefreshCw } from 'lucide-react';
 import type { PhotoAlert, TrackedActor, WeiboPost } from '../types';
 import {
   buildPhotoFilename,
+  copyImageToClipboard,
   copyTextToClipboard,
   downloadPhotosAsZip,
   downloadSinglePhoto,
@@ -138,6 +139,18 @@ export function FeedView({
     e.stopPropagation();
     const ok = await copyTextToClipboard(url);
     onToast(ok ? 'Copied direct photo link.' : 'Could not copy link.');
+  };
+
+  const handleCopySingleImage = async (e: React.MouseEvent, url: string) => {
+    e.stopPropagation();
+    onToast('Copying image...');
+    try {
+      await copyImageToClipboard(url);
+      onToast('Image copied — press Ctrl+V in Discord to paste.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not copy image.';
+      onToast(msg);
+    }
   };
 
   // Empty Onboarding State: Editorial Split Hero
@@ -450,6 +463,14 @@ export function FeedView({
                             {idx + 1}/{post.photos.length}
                           </span>
                           <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => void handleCopySingleImage(e, photo.largeUrl)}
+                              title="Copy image to paste in Discord"
+                              className="p-1.5 rounded-md bg-white/90 hover:bg-white text-[#18181B] cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={(e) => void handleCopySingleLink(e, photo.largeUrl)}

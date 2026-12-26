@@ -148,6 +148,59 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+export async function copyImageToClipboard(rawUrl: string): Promise<void> {
+  if (
+    typeof ClipboardItem === 'undefined' ||
+    !navigator.clipboard ||
+    typeof navigator.clipboard.write !== 'function'
+  ) {
+    throw new Error('Your browser does not support copying images directly.');
+  }
+
+  const proxiedUrl = getProxyImageUrl(rawUrl);
+  if (!proxiedUrl) {
+    throw new Error('Invalid image URL.');
+  }
+
+  const buildPngBlob = async (): Promise<Blob> => {
+    const res = await fetch(proxiedUrl);
+    if (!res.ok) {
+      throw new Error('Could not load image for copying.');
+    }
+    const blob = await res.blob();
+    if (blob.type === 'image/png') {
+      return blob;
+    }
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Could not decode image.'));
+        el.src = objectUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || img.width;
+      canvas.height = img.naturalHeight || img.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable.');
+      ctx.drawImage(img, 0, 0);
+      const pngBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/png')
+      );
+      if (!pngBlob) throw new Error('Could not encode PNG.');
+      return pngBlob;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  };
+
+  // Passing the Promise keeps Safari/Chrome user-gesture clipboard access alive during fetch
+  await navigator.clipboard.write([
+    new ClipboardItem({ 'image/png': buildPngBlob() }),
+  ]);
+}
+
 export function playAlertChime(): void {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
