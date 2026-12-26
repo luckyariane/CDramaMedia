@@ -39,9 +39,30 @@ import {
 
 type NavTab = 'feed' | 'tracked' | 'discover' | 'alerts';
 
+const LOCAL_STORAGE_KEY = 'cdrama_media_lens_local_v1';
+
+interface LocalSnapshot {
+  settings?: UserSettings;
+  actors?: TrackedActor[];
+  postsByActor?: Record<string, WeiboPost[]>;
+  alerts?: PhotoAlert[];
+  lastGlobalCheck?: string;
+}
+
+function readLocalSnapshot(): LocalSnapshot {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as LocalSnapshot;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 const DEFAULT_SETTINGS: UserSettings = {
   ownerId: 'local',
-  displayName: 'Guest',
+  displayName: 'Local',
   autoCheckMinutes: 0,
   soundAlerts: true,
   browserAlerts: false,
@@ -85,10 +106,14 @@ function CDramaMediaLensApp() {
       setAuthReady(true);
 
       if (!nextUser) {
-        setSettings(DEFAULT_SETTINGS);
-        setActors([]);
-        setPostsByActor({});
-        setAlerts([]);
+        const local = readLocalSnapshot();
+        setSettings(local.settings || DEFAULT_SETTINGS);
+        setActors(Array.isArray(local.actors) ? local.actors : []);
+        setPostsByActor(local.postsByActor && typeof local.postsByActor === 'object' ? local.postsByActor : {});
+        setAlerts(Array.isArray(local.alerts) ? local.alerts : []);
+        if (local.lastGlobalCheck) {
+          setLastGlobalCheck(local.lastGlobalCheck);
+        }
         return;
       }
 
@@ -137,12 +162,42 @@ function CDramaMediaLensApp() {
     return () => unsubscribe();
   }, [showToast]);
 
+  // Persist local/guest mode watchlist & alerts automatically in browser storage
+  useEffect(() => {
+    if (!authReady || user) return;
+    try {
+      const snapshot: LocalSnapshot = {
+        settings,
+        actors,
+        postsByActor,
+        alerts,
+        lastGlobalCheck,
+      };
+      window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [authReady, user, settings, actors, postsByActor, alerts, lastGlobalCheck]);
+
   const handleSignIn = async () => {
     try {
       await signInWithPopup(auth, googleProvider);
       showToast('Signed in. Your tracked actors and alerts will sync automatically.');
-    } catch {
-      showToast('Sign-in was cancelled or blocked by the browser.');
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        showToast(
+          `Sign-in blocked for "${window.location.hostname}". Open localhost or add this domain in Firebase Auth Authorized domains — or keep using Local mode!`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        showToast('Sign-in popup was blocked by your browser. Allow popups for this site or keep using Local mode.');
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        showToast('Sign-in popup was closed. Your watchlist still saves locally in this browser.');
+      } else if (code === 'auth/operation-not-allowed') {
+        showToast('Google Sign-In is not enabled in Firebase Authentication yet.');
+      } else {
+        showToast(`Could not sign in${code ? ` (${code})` : ''}. Your watchlist still saves locally in this browser.`);
+      }
     }
   };
 
@@ -571,7 +626,7 @@ function CDramaMediaLensApp() {
             <span>
               {authReady && user
                 ? `Synced as ${user.displayName || user.email}`
-                : 'Guest session — sign in to save your watchlist and alerts'}
+                : 'Local mode — watchlist and alerts saved in this browser'}
             </span>
             {syncing && <span className="text-[#78716C]">· Loading...</span>}
           </div>
