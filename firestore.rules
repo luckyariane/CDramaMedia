@@ -1,0 +1,265 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedEmail() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function parentActorExists(userId, actorId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/actors/$(actorId));
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'displayName', 'autoCheckMinutes',
+          'soundAlerts', 'browserAlerts', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'displayName', 'autoCheckMinutes',
+          'soundAlerts', 'browserAlerts', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.autoCheckMinutes is number
+        && (data.autoCheckMinutes == 0 || data.autoCheckMinutes == 15 || data.autoCheckMinutes == 30 || data.autoCheckMinutes == 60)
+        && data.soundAlerts is bool
+        && data.browserAlerts is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: TrackedActor
+    function isValidActor(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'weiboUid', 'name', 'chineseName', 'profileUrl',
+          'avatarUrl', 'verifiedReason', 'followersText', 'category',
+          'sourceMode', 'alertsEnabled', 'lastCheckedAt', 'lastPostId',
+          'lastPostCreatedAt', 'newPhotoCount', 'knownPostIds',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'weiboUid', 'name', 'chineseName', 'profileUrl',
+          'avatarUrl', 'verifiedReason', 'followersText', 'category',
+          'sourceMode', 'alertsEnabled', 'lastCheckedAt', 'lastPostId',
+          'lastPostCreatedAt', 'newPhotoCount', 'knownPostIds',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.weiboUid is string && data.weiboUid.size() >= 1 && data.weiboUid.size() <= 64
+        && data.weiboUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.chineseName is string && data.chineseName.size() <= 120
+        && data.profileUrl is string && data.profileUrl.size() >= 1 && data.profileUrl.size() <= 400
+        && data.avatarUrl is string && data.avatarUrl.size() <= 600
+        && data.verifiedReason is string && data.verifiedReason.size() <= 240
+        && data.followersText is string && data.followersText.size() <= 60
+        && data.category is string && data.category.size() <= 60
+        && data.sourceMode is string && (data.sourceMode == 'direct' || data.sourceMode == 'web_index' || data.sourceMode == 'pending')
+        && data.alertsEnabled is bool
+        && data.lastCheckedAt is string && data.lastCheckedAt.size() <= 64
+        && data.lastPostId is string && data.lastPostId.size() <= 120
+        && data.lastPostCreatedAt is string && data.lastPostCreatedAt.size() <= 80
+        && data.newPhotoCount is number && data.newPhotoCount >= 0 && data.newPhotoCount <= 1000
+        && data.knownPostIds is list && data.knownPostIds.size() <= 40
+        && (data.knownPostIds.size() == 0 || data.knownPostIds[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ActorPost
+    function isValidPost(data, userId, actorId) {
+      return data.keys().hasAll([
+          'ownerId', 'actorId', 'postId', 'actorName', 'postUrl',
+          'text', 'postedAt', 'sourceMode', 'isNew', 'photos',
+          'photoCount', 'citationTitle', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'actorId', 'postId', 'actorName', 'postUrl',
+          'text', 'postedAt', 'sourceMode', 'isNew', 'photos',
+          'photoCount', 'citationTitle', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.actorId is string && data.actorId == actorId
+        && data.actorId.size() <= 128 && data.actorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 120
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.postUrl is string && data.postUrl.size() <= 500
+        && data.text is string && data.text.size() <= 1000
+        && data.postedAt is string && data.postedAt.size() <= 80
+        && data.sourceMode is string && (data.sourceMode == 'direct' || data.sourceMode == 'web_index')
+        && data.isNew is bool
+        && data.photos is list && data.photos.size() <= 18
+        && (data.photos.size() == 0 || data.photos[0] is map)
+        && data.photoCount is number && data.photoCount >= 0 && data.photoCount <= 18
+        && data.citationTitle is string && data.citationTitle.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PhotoAlert
+    function isValidAlert(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'actorId', 'actorName', 'weiboUid', 'postId',
+          'postUrl', 'caption', 'photoCount', 'previewPhotoUrl',
+          'photoUrls', 'sourceMode', 'read', 'detectedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'actorId', 'actorName', 'weiboUid', 'postId',
+          'postUrl', 'caption', 'photoCount', 'previewPhotoUrl',
+          'photoUrls', 'sourceMode', 'read', 'detectedAt', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128
+        && data.actorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.weiboUid is string && data.weiboUid.size() >= 1 && data.weiboUid.size() <= 64
+        && data.weiboUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 120
+        && data.postUrl is string && data.postUrl.size() <= 500
+        && data.caption is string && data.caption.size() <= 400
+        && data.photoCount is number && data.photoCount >= 0 && data.photoCount <= 18
+        && data.previewPhotoUrl is string && data.previewPhotoUrl.size() <= 600
+        && data.photoUrls is list && data.photoUrls.size() <= 18
+        && (data.photoUrls.size() == 0 || data.photoUrls[0] is string)
+        && data.sourceMode is string && (data.sourceMode == 'direct' || data.sourceMode == 'web_index')
+        && data.read is bool
+        && data.detectedAt is string && data.detectedAt.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    // Owner-isolated user profile & preferences
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'autoCheckMinutes', 'soundAlerts', 'browserAlerts', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Tracked actors subcollection
+      match /actors/{actorId} {
+        allow get: if isOwner(userId) && isValidId(actorId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(actorId)
+          && isValidActor(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+        allow update: if isOwner(userId)
+          && isValidId(actorId)
+          && isValidActor(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'chineseName', 'profileUrl', 'avatarUrl', 'verifiedReason',
+              'followersText', 'category', 'sourceMode', 'lastCheckedAt',
+              'lastPostId', 'lastPostCreatedAt', 'newPhotoCount', 'knownPostIds', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['alertsEnabled', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['newPhotoCount', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(actorId);
+
+        // Cached posts subcollection per actor
+        match /posts/{postId} {
+          allow get: if isOwner(userId) && isValidId(actorId) && isValidId(postId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create: if isOwner(userId)
+            && isValidId(actorId)
+            && isValidId(postId)
+            && isValidPost(incoming(), userId, actorId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && parentActorExists(userId, actorId);
+          allow update: if isOwner(userId)
+            && isValidId(actorId)
+            && isValidId(postId)
+            && isValidPost(incoming(), userId, actorId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().actorId == existing().actorId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && parentActorExists(userId, actorId)
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'actorName', 'postUrl', 'text', 'postedAt', 'sourceMode',
+                'isNew', 'photos', 'photoCount', 'citationTitle', 'updatedAt'
+              ])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['isNew', 'updatedAt'])
+            );
+          allow delete: if isOwner(userId) && isValidId(actorId) && isValidId(postId);
+        }
+      }
+
+      // Alerts subcollection
+      match /alerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(alertId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(alertId)
+          && isValidAlert(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentUserExists(userId);
+        allow update: if isOwner(userId)
+          && isValidId(alertId)
+          && isValidAlert(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && parentUserExists(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isOwner(userId) && isValidId(alertId);
+      }
+    }
+  }
+}

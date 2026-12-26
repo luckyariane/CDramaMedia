@@ -1,0 +1,327 @@
+import { useState } from 'react';
+import { Bell, BellOff, ExternalLink, LayoutGrid, List, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import type { TrackedActor } from '../types';
+import { formatRelativeTime, getInitials, getProxyImageUrl, isSafeHttpUrl } from '../lib/weiboUtils';
+
+interface TrackedViewProps {
+  actors: TrackedActor[];
+  checkingIds: Set<string>;
+  onCheckActor: (actor: TrackedActor) => void;
+  onToggleAlert: (actor: TrackedActor) => void;
+  onRemoveActor: (actor: TrackedActor) => void;
+  onAddByInput: (input: string) => Promise<void>;
+  onGoToDiscover: () => void;
+}
+
+export function TrackedView({
+  actors,
+  checkingIds,
+  onCheckActor,
+  onToggleAlert,
+  onRemoveActor,
+  onAddByInput,
+  onGoToDiscover,
+}: TrackedViewProps) {
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [inputUrl, setInputUrl] = useState('');
+  const [adding, setAdding] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inputUrl.trim() || adding) return;
+    setAdding(true);
+    try {
+      await onAddByInput(inputUrl.trim());
+      setInputUrl('');
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+        <div className="space-y-1.5">
+          <h1 className="font-display text-3xl font-semibold tracking-tight text-balance">
+            Tracked accounts
+          </h1>
+          <p className="text-sm text-[#57534E]">
+            Monitor public Weibo actor pages by direct link or numeric UID without needing an account.
+          </p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto lg:min-w-[440px]">
+          <input
+            type="text"
+            value={inputUrl}
+            onChange={(e) => setInputUrl(e.target.value)}
+            placeholder="Paste weibo.com/u/... URL, UID, or actor name"
+            className="flex-1 min-w-0 px-3.5 py-2.5 text-sm bg-white border border-[#E5E5E0] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#C81E1E]/20 focus:border-[#C81E1E]"
+          />
+          <button
+            type="submit"
+            disabled={adding || !inputUrl.trim()}
+            className="px-4 py-2.5 text-sm font-medium bg-[#18181B] hover:bg-[#27272A] text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <Plus className="w-4 h-4" />
+            {adding ? 'Adding...' : 'Add & Check'}
+          </button>
+        </form>
+      </div>
+
+      {/* View Switch Toolbar */}
+      {actors.length > 0 && (
+        <div className="flex items-center justify-between gap-4 border-b border-[#E5E5E0] pb-3">
+          <div className="text-xs text-[#78716C] font-mono-tabular">
+            {actors.length} tracked account{actors.length === 1 ? '' : 's'}
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-[#F3F3EF] rounded-lg">
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              aria-label="Grid view"
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                viewMode === 'grid' ? 'bg-white text-[#18181B] shadow-xs' : 'text-[#57534E] hover:text-[#18181B]'
+              }`}
+            >
+              <LayoutGrid className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              aria-label="List view"
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                viewMode === 'list' ? 'bg-white text-[#18181B] shadow-xs' : 'text-[#57534E] hover:text-[#18181B]'
+              }`}
+            >
+              <List className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {actors.length === 0 ? (
+        <div className="bg-white border border-[#E5E5E0] rounded-xl p-10 text-center space-y-4">
+          <h2 className="font-display text-xl font-semibold">Your watchlist is empty</h2>
+          <p className="text-sm text-[#57534E] max-w-md mx-auto">
+            Paste a direct Weibo link above, or browse popular actors to start checking for new photo posts.
+          </p>
+          <button
+            type="button"
+            onClick={onGoToDiscover}
+            className="px-4 py-2 text-sm font-medium bg-[#C81E1E] hover:bg-[#A81818] text-white rounded-lg transition-colors cursor-pointer"
+          >
+            Discover actors
+          </button>
+        </div>
+      ) : viewMode === 'grid' ? (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          {actors.map((actor) => {
+            const isChecking = checkingIds.has(actor.id);
+            const avatarSrc = actor.avatarUrl ? getProxyImageUrl(actor.avatarUrl) : '';
+            return (
+              <article
+                key={actor.id}
+                className="bg-white border border-[#E5E5E0] rounded-xl p-5 flex flex-col justify-between gap-5"
+              >
+                <div className="space-y-4">
+                  <div className="flex items-start gap-3.5">
+                    {avatarSrc ? (
+                      <img
+                        src={avatarSrc}
+                        alt={actor.name}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-full object-cover shrink-0 bg-[#F3F3EF]"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-full bg-[#F3F3EF] text-[#18181B] shrink-0 flex items-center justify-center font-display text-base font-semibold">
+                        {getInitials(actor.name)}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <h2 className="font-display text-lg font-semibold leading-snug truncate">
+                        {actor.name}
+                      </h2>
+                      <div className="text-xs text-[#78716C] flex flex-wrap items-center gap-1.5 mt-0.5">
+                        {actor.chineseName && actor.chineseName !== actor.name && (
+                          <>
+                            <span className="truncate max-w-[120px]">{actor.chineseName}</span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        )}
+                        <span className="font-mono-tabular">UID {actor.weiboUid}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {actor.verifiedReason && (
+                    <p className="text-xs text-[#57534E] leading-relaxed line-clamp-2">
+                      {actor.verifiedReason}
+                    </p>
+                  )}
+
+                  <div className="text-xs text-[#78716C] flex flex-wrap items-center gap-2 font-mono-tabular pt-3 border-t border-[#F0EFEA]">
+                    <span>
+                      {actor.sourceMode === 'direct'
+                        ? 'Direct feed'
+                        : actor.sourceMode === 'web_index'
+                        ? 'Web index'
+                        : 'Pending'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatRelativeTime(actor.lastCheckedAt)}</span>
+                    {actor.newPhotoCount > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[#C81E1E] font-medium">
+                          {actor.newPhotoCount} new
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onCheckActor(actor)}
+                    disabled={isChecking}
+                    className="px-3 py-1.5 text-xs font-medium bg-[#F3F3EF] hover:bg-[#E7E5DE] text-[#18181B] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`} />
+                    {isChecking ? 'Checking...' : 'Check now'}
+                  </button>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onToggleAlert(actor)}
+                      aria-label={actor.alertsEnabled ? 'Mute alerts' : 'Enable alerts'}
+                      title={actor.alertsEnabled ? 'Alerts on' : 'Alerts muted'}
+                      className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                        actor.alertsEnabled
+                          ? 'text-[#18181B] hover:bg-[#F3F3EF]'
+                          : 'text-[#A8A29E] hover:bg-[#F3F3EF]'
+                      }`}
+                    >
+                      {actor.alertsEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                    </button>
+                    {isSafeHttpUrl(actor.profileUrl) && (
+                      <a
+                        href={actor.profileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open Weibo page"
+                        className="p-2 text-[#57534E] hover:text-[#18181B] hover:bg-[#F3F3EF] rounded-lg transition-colors"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onRemoveActor(actor)}
+                      title="Remove actor"
+                      className="p-2 text-[#78716C] hover:text-[#C81E1E] hover:bg-[#FEF2F2] rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="bg-white border border-[#E5E5E0] rounded-xl overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#E5E5E0] text-xs font-medium text-[#78716C]">
+                <th className="py-3 px-4">Actor</th>
+                <th className="py-3 px-4">UID</th>
+                <th className="py-3 px-4">Source</th>
+                <th className="py-3 px-4">Last Checked</th>
+                <th className="py-3 px-4 text-right">New</th>
+                <th className="py-3 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F0EFEA] text-sm">
+              {actors.map((actor) => {
+                const isChecking = checkingIds.has(actor.id);
+                return (
+                  <tr key={actor.id} className="hover:bg-[#FAFAF9] transition-colors">
+                    <td className="py-3 px-4 font-medium text-[#18181B]">
+                      {actor.name}
+                      {actor.chineseName && actor.chineseName !== actor.name && (
+                        <span className="text-xs text-[#78716C] ml-2">{actor.chineseName}</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-xs font-mono-tabular text-[#57534E]">
+                      {actor.weiboUid}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-[#57534E]">
+                      {actor.sourceMode === 'direct'
+                        ? 'Direct feed'
+                        : actor.sourceMode === 'web_index'
+                        ? 'Web index'
+                        : 'Pending'}
+                    </td>
+                    <td className="py-3 px-4 text-xs font-mono-tabular text-[#57534E]">
+                      {formatRelativeTime(actor.lastCheckedAt)}
+                    </td>
+                    <td className="py-3 px-4 text-xs font-mono-tabular text-right">
+                      {actor.newPhotoCount > 0 ? (
+                        <span className="text-[#C81E1E] font-medium">{actor.newPhotoCount}</span>
+                      ) : (
+                        <span className="text-[#A8A29E]">0</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onCheckActor(actor)}
+                          disabled={isChecking}
+                          className="p-1.5 text-[#57534E] hover:text-[#18181B] hover:bg-[#F3F3EF] rounded-md cursor-pointer disabled:opacity-50"
+                          title="Check now"
+                        >
+                          <RefreshCw className={`w-4 h-4 ${isChecking ? 'animate-spin' : ''}`} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onToggleAlert(actor)}
+                          className="p-1.5 text-[#57534E] hover:text-[#18181B] hover:bg-[#F3F3EF] rounded-md cursor-pointer"
+                          title={actor.alertsEnabled ? 'Mute alerts' : 'Enable alerts'}
+                        >
+                          {actor.alertsEnabled ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                        </button>
+                        {isSafeHttpUrl(actor.profileUrl) && (
+                          <a
+                            href={actor.profileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 text-[#57534E] hover:text-[#18181B] hover:bg-[#F3F3EF] rounded-md"
+                            title="Open Weibo page"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onRemoveActor(actor)}
+                          className="p-1.5 text-[#78716C] hover:text-[#C81E1E] hover:bg-[#FEF2F2] rounded-md cursor-pointer"
+                          title="Remove actor"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

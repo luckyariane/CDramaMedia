@@ -1,0 +1,346 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User preferences for WeiboLens actor monitoring and alerts.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown inside the workspace.",
+          "maxLength": 100
+        },
+        "autoCheckMinutes": {
+          "type": "number",
+          "description": "Auto-check interval in minutes (0 for manual, 15, 30, or 60)."
+        },
+        "soundAlerts": {
+          "type": "boolean",
+          "description": "Whether subtle audio chimes play for new photo alerts."
+        },
+        "browserAlerts": {
+          "type": "boolean",
+          "description": "Whether native browser notifications are enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "displayName", "autoCheckMinutes", "soundAlerts", "browserAlerts", "createdAt", "updatedAt"]
+    },
+    "TrackedActor": {
+      "title": "TrackedActor",
+      "description": "A public Weibo actor page tracked for new photo posts.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "weiboUid": {
+          "type": "string",
+          "description": "Weibo numeric UID or sanitized handle key.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Actor display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "chineseName": {
+          "type": "string",
+          "description": "Actor Chinese name or Weibo screen name.",
+          "maxLength": 120
+        },
+        "profileUrl": {
+          "type": "string",
+          "description": "Direct public Weibo profile URL.",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Optional avatar image URL.",
+          "maxLength": 600
+        },
+        "verifiedReason": {
+          "type": "string",
+          "description": "Weibo verification tagline or role.",
+          "maxLength": 240
+        },
+        "followersText": {
+          "type": "string",
+          "description": "Formatted follower count string.",
+          "maxLength": 60
+        },
+        "category": {
+          "type": "string",
+          "description": "Editorial category such as C-Drama, Film, Fashion, Studio.",
+          "maxLength": 60
+        },
+        "sourceMode": {
+          "type": "string",
+          "enum": ["direct", "web_index", "pending"],
+          "description": "How posts were most recently retrieved."
+        },
+        "alertsEnabled": {
+          "type": "boolean",
+          "description": "Whether new photo posts generate alerts for this actor."
+        },
+        "lastCheckedAt": {
+          "type": "string",
+          "description": "ISO timestamp of last check attempt.",
+          "maxLength": 64
+        },
+        "lastPostId": {
+          "type": "string",
+          "description": "Most recent observed post ID.",
+          "maxLength": 120
+        },
+        "lastPostCreatedAt": {
+          "type": "string",
+          "description": "Readable date of most recent observed post.",
+          "maxLength": 80
+        },
+        "newPhotoCount": {
+          "type": "number",
+          "description": "Unread new photo count detected on latest checks."
+        },
+        "knownPostIds": {
+          "type": "string",
+          "description": "Bounded list of up to 40 recently observed post IDs (stored as native Firestore list)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "weiboUid",
+        "name",
+        "chineseName",
+        "profileUrl",
+        "avatarUrl",
+        "verifiedReason",
+        "followersText",
+        "category",
+        "sourceMode",
+        "alertsEnabled",
+        "lastCheckedAt",
+        "lastPostId",
+        "lastPostCreatedAt",
+        "newPhotoCount",
+        "knownPostIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ActorPost": {
+      "title": "ActorPost",
+      "description": "Cached public Weibo post metadata and photo URLs for a tracked actor.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "postUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "postedAt": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "sourceMode": {
+          "type": "string",
+          "enum": ["direct", "web_index"]
+        },
+        "isNew": {
+          "type": "boolean"
+        },
+        "photos": {
+          "type": "string",
+          "description": "Bounded list of up to 18 photo objects stored as native Firestore list."
+        },
+        "photoCount": {
+          "type": "number"
+        },
+        "citationTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "actorId",
+        "postId",
+        "actorName",
+        "postUrl",
+        "text",
+        "postedAt",
+        "sourceMode",
+        "isNew",
+        "photos",
+        "photoCount",
+        "citationTitle",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PhotoAlert": {
+      "title": "PhotoAlert",
+      "description": "Notification record generated when a tracked actor posts new photos.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "weiboUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "postUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "photoCount": {
+          "type": "number"
+        },
+        "previewPhotoUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "photoUrls": {
+          "type": "string",
+          "description": "Bounded list of up to 18 image URLs stored as native Firestore list."
+        },
+        "sourceMode": {
+          "type": "string",
+          "enum": ["direct", "web_index"]
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "detectedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "actorId",
+        "actorName",
+        "weiboUid",
+        "postId",
+        "postUrl",
+        "caption",
+        "photoCount",
+        "previewPhotoUrl",
+        "photoUrls",
+        "sourceMode",
+        "read",
+        "detectedAt",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user preferences and auto-check settings."
+    },
+    "/users/{userId}/actors/{actorId}": {
+      "schema": { "$ref": "#/entities/TrackedActor" },
+      "description": "Owner-isolated tracked Weibo actor accounts."
+    },
+    "/users/{userId}/actors/{actorId}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/ActorPost" },
+      "description": "Owner-isolated cached Weibo post metadata and photo URLs."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/PhotoAlert" },
+      "description": "Owner-isolated new photo alerts."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "CDrama Media Lens",
+  "description": "Track public Weibo actor pages without an account, discover new accounts, get alerts for new photos, and download high-resolution galleries directly.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
