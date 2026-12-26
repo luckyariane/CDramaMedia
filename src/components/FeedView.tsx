@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Download, ExternalLink, FolderDown, Plus, RefreshCw } from 'lucide-react';
+import { Download, ExternalLink, FolderDown, Link2, Plus, RefreshCw } from 'lucide-react';
 import type { PhotoAlert, TrackedActor, WeiboPost } from '../types';
 import {
   buildPhotoFilename,
+  copyTextToClipboard,
   downloadPhotosAsZip,
   downloadSinglePhoto,
   formatRelativeTime,
@@ -110,6 +111,33 @@ export function FeedView({
     } catch {
       onToast('Could not download this photo.');
     }
+  };
+
+  const handleCopyPostLinks = async (post: WeiboPost) => {
+    const urls =
+      post.photos.length > 0
+        ? post.photos.map((p) => p.largeUrl).filter((u) => isSafeHttpUrl(u))
+        : isSafeHttpUrl(post.postUrl)
+        ? [post.postUrl]
+        : [];
+    if (urls.length === 0) {
+      onToast('No direct links available to copy.');
+      return;
+    }
+    const ok = await copyTextToClipboard(urls.join('\n'));
+    onToast(
+      ok
+        ? urls.length === 1
+          ? 'Copied link — ready to paste in Discord.'
+          : `Copied ${urls.length} direct photo links — ready to paste in Discord.`
+        : 'Could not copy links to clipboard.'
+    );
+  };
+
+  const handleCopySingleLink = async (e: React.MouseEvent, url: string) => {
+    e.stopPropagation();
+    const ok = await copyTextToClipboard(url);
+    onToast(ok ? 'Copied direct photo link.' : 'Could not copy link.');
   };
 
   // Empty Onboarding State: Editorial Split Hero
@@ -344,7 +372,17 @@ export function FeedView({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {(post.photos.length > 0 || isSafeHttpUrl(post.postUrl)) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyPostLinks(post)}
+                      className="px-3 py-1.5 text-xs font-medium text-[#18181B] bg-[#F3F3EF] hover:bg-[#E7E5DE] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      {post.photos.length > 1 ? `Copy Links (${post.photos.length})` : 'Copy Link'}
+                    </button>
+                  )}
                   {post.photos.length > 0 && (
                     <button
                       type="button"
@@ -411,14 +449,24 @@ export function FeedView({
                           <span className="text-[11px] font-mono-tabular text-white">
                             {idx + 1}/{post.photos.length}
                           </span>
-                          <button
-                            type="button"
-                            onClick={(e) => handleSingleDownload(e, post, idx, photo.largeUrl)}
-                            title="Download photo"
-                            className="p-1.5 rounded-md bg-white/90 hover:bg-white text-[#18181B] cursor-pointer"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => void handleCopySingleLink(e, photo.largeUrl)}
+                              title="Copy direct photo link"
+                              className="p-1.5 rounded-md bg-white/90 hover:bg-white text-[#18181B] cursor-pointer"
+                            >
+                              <Link2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => handleSingleDownload(e, post, idx, photo.largeUrl)}
+                              title="Download photo"
+                              className="p-1.5 rounded-md bg-white/90 hover:bg-white text-[#18181B] cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );

@@ -568,9 +568,9 @@ function CDramaMediaLensApp() {
 
   return (
     <div className="min-h-screen bg-[#FAFAF9] text-[#18181B] flex flex-col">
-      {/* Top Bar Contract: Exact 3 zones separated by gap-8 */}
+      {/* Top Bar Contract: 3-zone row on desktop; compact stacked nav row on mobile */}
       <header className="sticky top-0 z-30 bg-[#FAFAF9]/95 backdrop-blur-sm border-b border-[#E5E5E0]">
-        <div className="max-w-[1200px] mx-auto px-5 md:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-[1200px] mx-auto px-4 md:px-8 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-8">
           {/* Zone 1: Brand wordmark only */}
           <button
             type="button"
@@ -580,8 +580,8 @@ function CDramaMediaLensApp() {
             CDrama Media Lens
           </button>
 
-          {/* Zone 2: 4 single-line nav links */}
-          <nav className="flex items-center gap-5 md:gap-7 overflow-x-auto">
+          {/* Zone 2: Desktop inline nav links */}
+          <nav className="hidden md:flex items-center gap-7" aria-label="Primary navigation">
             {([
               { id: 'feed', label: 'Feed' },
               { id: 'tracked', label: 'Tracked' },
@@ -611,12 +611,41 @@ function CDramaMediaLensApp() {
             type="button"
             onClick={() => void handleCheckAll()}
             disabled={checkingAll}
-            className="px-4 py-2 text-xs font-medium bg-[#18181B] hover:bg-[#27272A] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
+            className="px-3.5 md:px-4 py-2 text-xs font-medium bg-[#18181B] hover:bg-[#27272A] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingAll ? 'animate-spin' : ''}`} />
             {checkingAll ? 'Checking...' : 'Check All'}
           </button>
         </div>
+
+        {/* Mobile Navigation Row (4 evenly spaced, fully visible links; keeps sticky total <= 100px) */}
+        <nav
+          className="md:hidden grid grid-cols-4 border-t border-[#ECECE6] bg-[#FAFAF9]"
+          aria-label="Mobile navigation"
+        >
+          {([
+            { id: 'feed', label: 'Feed' },
+            { id: 'tracked', label: 'Tracked' },
+            { id: 'discover', label: 'Discover' },
+            { id: 'alerts', label: unreadCount > 0 ? `Alerts (${unreadCount})` : 'Alerts' },
+          ] as const).map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`h-11 text-[13px] font-medium transition-colors whitespace-nowrap flex items-center justify-center border-b-2 cursor-pointer ${
+                  active
+                    ? 'text-[#18181B] border-[#C81E1E]'
+                    : 'text-[#57534E] border-transparent hover:text-[#18181B]'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
       {/* Quiet Workspace Sync Strip (below header, outside Top Bar Contract) */}

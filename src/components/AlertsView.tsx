@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Bell, Check, CheckCheck, ExternalLink, FolderDown, Trash2 } from 'lucide-react';
+import { Bell, Check, CheckCheck, ExternalLink, FolderDown, Link2, Trash2 } from 'lucide-react';
 import type { PhotoAlert, UserSettings } from '../types';
 import {
   buildPhotoFilename,
+  copyTextToClipboard,
   downloadPhotosAsZip,
   formatRelativeTime,
   getProxyImageUrl,
@@ -242,7 +243,30 @@ export function AlertsView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
+                  {(alert.photoUrls.length > 0 || isSafeHttpUrl(alert.postUrl)) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const urls =
+                          alert.photoUrls.length > 0
+                            ? alert.photoUrls.filter((u) => isSafeHttpUrl(u))
+                            : [alert.postUrl];
+                        const ok = await copyTextToClipboard(urls.join('\n'));
+                        onToast(
+                          ok
+                            ? urls.length === 1
+                              ? 'Copied link — ready to paste in Discord.'
+                              : `Copied ${urls.length} direct photo links.`
+                            : 'Could not copy links.'
+                        );
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium text-[#18181B] bg-[#F3F3EF] hover:bg-[#E7E5DE] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      {alert.photoUrls.length > 1 ? `Copy (${alert.photoUrls.length})` : 'Copy Link'}
+                    </button>
+                  )}
                   {alert.photoUrls.length > 0 && (
                     <button
                       type="button"

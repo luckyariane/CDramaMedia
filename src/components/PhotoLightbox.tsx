@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, ExternalLink, FolderDown, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, ExternalLink, FolderDown, Link2, X } from 'lucide-react';
 import type { WeiboPhoto, WeiboPost } from '../types';
 import {
   buildPhotoFilename,
+  copyTextToClipboard,
   downloadPhotosAsZip,
   downloadSinglePhoto,
   getProxyImageUrl,
@@ -77,6 +78,23 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
     }
   };
 
+  const handleCopyCurrent = async () => {
+    if (!activePhoto) return;
+    const ok = await copyTextToClipboard(activePhoto.largeUrl);
+    onToast(ok ? 'Copied direct photo link.' : 'Could not copy link.');
+  };
+
+  const handleCopyAll = async () => {
+    const urls = post.photos.map((p) => p.largeUrl).filter((u) => isSafeHttpUrl(u));
+    if (urls.length === 0) return;
+    const ok = await copyTextToClipboard(urls.join('\n'));
+    onToast(
+      ok
+        ? `Copied ${urls.length} direct photo links — ready to paste in Discord.`
+        : 'Could not copy links.'
+    );
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-[#18181B]/95 text-[#FAFAF9] flex flex-col"
@@ -85,7 +103,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
       aria-label={`${post.actorName} photo viewer`}
     >
       {/* Top Bar */}
-      <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-white/10">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 md:px-5 py-3.5 border-b border-white/10">
         <div className="min-w-0">
           <div className="font-display text-lg font-semibold truncate">{post.actorName}</div>
           <div className="text-xs text-white/65 flex items-center gap-2 font-mono-tabular">
@@ -96,7 +114,26 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
             </span>
           </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleCopyCurrent()}
+            disabled={!activePhoto}
+            className="px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            Copy Link
+          </button>
+          {post.photos.length > 1 && (
+            <button
+              type="button"
+              onClick={() => void handleCopyAll()}
+              className="px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              Copy All ({post.photos.length})
+            </button>
+          )}
           {post.photos.length > 1 && (
             <button
               type="button"
@@ -105,7 +142,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
               className="px-3 py-2 text-xs font-medium bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <FolderDown className="w-3.5 h-3.5" />
-              {zipping ? 'Bundling...' : `Download Set (${post.photos.length})`}
+              {zipping ? 'Bundling...' : `Download Set`}
             </button>
           )}
           <button
@@ -115,7 +152,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onToast }: PhotoLig
             className="px-3.5 py-2 text-xs font-medium bg-[#C81E1E] hover:bg-[#A81818] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            {downloading ? 'Saving...' : 'Download Photo'}
+            {downloading ? 'Saving...' : 'Download'}
           </button>
           <button
             type="button"
