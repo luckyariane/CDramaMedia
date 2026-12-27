@@ -31,6 +31,51 @@ export function formatRelativeTime(iso: string): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+export function parsePostTimestamp(postedAt: string | undefined | null): number {
+  if (!postedAt) return 0;
+  const trimmed = postedAt.trim();
+  if (!trimmed) return 0;
+  const parsed = Date.parse(trimmed);
+  if (!Number.isNaN(parsed)) return parsed;
+  // Handle "YYYY-MM" fallback strings
+  const ymMatch = trimmed.match(/^(\d{4})-(\d{1,2})$/);
+  if (ymMatch) {
+    const dt = new Date(Number(ymMatch[1]), Number(ymMatch[2]) - 1, 1);
+    return Number.isNaN(dt.getTime()) ? 0 : dt.getTime();
+  }
+  return 0;
+}
+
+export function comparePostsByDate(
+  a: { postedAt: string; postId: string },
+  b: { postedAt: string; postId: string },
+  direction: 'desc' | 'asc' = 'desc'
+): number {
+  const timeA = parsePostTimestamp(a.postedAt);
+  const timeB = parsePostTimestamp(b.postedAt);
+  const mult = direction === 'desc' ? -1 : 1;
+
+  if (timeA !== timeB) {
+    if (timeA === 0) return 1; // Undated items stay at the bottom
+    if (timeB === 0) return -1;
+    return (timeA - timeB) * mult;
+  }
+
+  // Same date (or both undated): use numeric Weibo post IDs (monotonically increasing with time)
+  const aIsNum = /^\d+$/.test(a.postId);
+  const bIsNum = /^\d+$/.test(b.postId);
+  if (aIsNum && bIsNum) {
+    try {
+      const idA = BigInt(a.postId);
+      const idB = BigInt(b.postId);
+      if (idA !== idB) return idA > idB ? mult : -mult;
+    } catch {
+      // Fall through to string compare
+    }
+  }
+  return a.postId.localeCompare(b.postId) * mult;
+}
+
 export function getProxyImageUrl(
   rawUrl: string,
   options?: { download?: boolean; filename?: string }

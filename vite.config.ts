@@ -81,6 +81,22 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: ({ url }) =>
+                url.pathname === '/api/weibo/image' && !url.searchParams.has('download'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'weibo-images-cache',
+                expiration: {
+                  maxEntries: 180,
+                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                  purgeOnQuotaError: true,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
           ],
         },
         devOptions: {

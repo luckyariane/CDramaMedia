@@ -33,6 +33,7 @@ import {
   updateUserSettings,
 } from './lib/firestoreStore';
 import {
+  comparePostsByDate,
   playAlertChime,
   sendBrowserNotification,
   toSafeFirestoreId,
@@ -44,26 +45,16 @@ import {
   type NavTab,
 } from './lib/viewState';
 
-const LOCAL_STORAGE_KEY = 'cdrama_media_lens_local_v1';
-
-interface LocalSnapshot {
-  settings?: UserSettings;
-  actors?: TrackedActor[];
-  postsByActor?: Record<string, WeiboPost[]>;
-  alerts?: PhotoAlert[];
-  lastGlobalCheck?: string;
-}
-
-function readLocalSnapshot(): LocalSnapshot {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as LocalSnapshot;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
+import {
+  clearFeedCache,
+  MAX_CACHED_ALERTS,
+  MAX_KNOWN_POST_IDS_PER_ACTOR,
+  mergeAndPrunePosts,
+  pruneAlertsList,
+  readFeedCache,
+  readLegacyLocalCache,
+  writeFeedCache,
+} from './lib/feedCache';
 
 const DEFAULT_SETTINGS: UserSettings = {
   ownerId: 'local',
@@ -75,6 +66,7 @@ const DEFAULT_SETTINGS: UserSettings = {
 
 function CDramaMediaLensApp() {
   const initialUIState = useMemo(() => readSavedUIState(), []);
+  const initialCache = useMemo(() => readFeedCache(DEFAULT_SETTINGS), []);
   const [activeTab, setActiveTab] = useState<NavTab>(initialUIState.activeTab);
   const [feedFilter, setFeedFilter] = useState<FeedFilterMode>(initialUIState.feedFilter);
   const [feedActorId, setFeedActorId] = useState<string>(initialUIState.feedActorId);
@@ -82,14 +74,18 @@ function CDramaMediaLensApp() {
   const [authReady, setAuthReady] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
-  const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
-  const [actors, setActors] = useState<TrackedActor[]>([]);
-  const [postsByActor, setPostsByActor] = useState<Record<string, WeiboPost[]>>({});
-  const [alerts, setAlerts] = useState<PhotoAlert[]>([]);
+  const [settings, setSettings] = useState<UserSettings>(
+    initialCache?.settings || DEFAULT_SETTINGS
+  );
+  const [actors, setActors] = useState<TrackedActor[]>(initialCache?.actors || []);
+  const [postsByActor, setPostsByActor] = useState<Record<string, WeiboPost[]>>(
+    initialCache?.postsByActor || {}
+  );
+  const [alerts, setAlerts] = useState<PhotoAlert[]>(initialCache?.alerts || []);
 
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
   const [checkingAll, setCheckingAll] = useState(false);
-  const [lastGlobalCheck, setLastGlobalCheck] = useState('');
+  const [lastGlobalCheck, setLastGlobalCheck] = useState(initialCache?.lastGlobalCheck || '');
   const [toast, setToast] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ post: WeiboPost; index: number } | null>(null);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() => {
@@ -99,6 +95,9 @@ function CDramaMediaLensApp() {
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
 
   const toastTimerRef = useRef<number | null>(null);
+  const activeOwnerIdRef = useRef<string>(initialCache?.ownerId || 'local');
+  const postsByActorRef = useRef<Record<string, WeiboPost[]>>(postsByActor);
+  postsByActorRef.current = postsByActor;
   const restoredLightboxRef = useRef(false);
   const restoredScrollRef = useRef(false);
   const lastViewedPostDomIdRef = useRef<string | null>(null);
@@ -170,22 +169,39 @@ function CDramaMediaLensApp() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
 
-  // Auth listener & Firestore hydration
+  // Auth listener & background Firestore hydration (keeps cached feed visible on reopen)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
 
       if (!nextUser) {
-        const local = readLocalSnapshot();
-        setSettings(local.settings || DEFAULT_SETTINGS);
-        setActors(Array.isArray(local.actors) ? local.actors : []);
-        setPostsByActor(local.postsByActor && typeof local.postsByActor === 'object' ? local.postsByActor : {});
-        setAlerts(Array.isArray(local.alerts) ? local.alerts : []);
-        if (local.lastGlobalCheck) {
-          setLastGlobalCheck(local.lastGlobalCheck);
+        if (activeOwnerIdRef.current !== 'local') {
+          clearFeedCache();
+          const local = readLegacyLocalCache(DEFAULT_SETTINGS);
+          setSettings(local?.settings || DEFAULT_SETTINGS);
+          setActors(local?.actors || []);
+          setPostsByActor(local?.postsByActor || {});
+          setAlerts(local?.alerts || []);
+          setLastGlobalCheck(local?.lastGlobalCheck || '');
+          restoredLightboxRef.current = false;
+          restoredScrollRef.current = false;
         }
+        activeOwnerIdRef.current = 'local';
         return;
+      }
+
+      const switchedAccount = activeOwnerIdRef.current !== nextUser.uid;
+      activeOwnerIdRef.current = nextUser.uid;
+
+      if (switchedAccount) {
+        setSettings({ ...DEFAULT_SETTINGS, ownerId: nextUser.uid });
+        setActors([]);
+        setPostsByActor({});
+        setAlerts([]);
+        setLastGlobalCheck('');
+        restoredLightboxRef.current = false;
+        restoredScrollRef.current = false;
       }
 
       setSyncing(true);
@@ -194,14 +210,14 @@ function CDramaMediaLensApp() {
           nextUser.uid,
           nextUser.displayName || nextUser.email?.split('@')[0] || 'Viewer'
         );
+        if (activeOwnerIdRef.current !== nextUser.uid) return;
         setSettings(profile);
 
         const [loadedActors, loadedAlerts] = await Promise.all([
           loadActors(nextUser.uid),
           loadAlerts(nextUser.uid),
         ]);
-        setActors(loadedActors);
-        setAlerts(loadedAlerts);
+        if (activeOwnerIdRef.current !== nextUser.uid) return;
 
         const postEntries = await Promise.all(
           loadedActors.slice(0, 15).map(async (actor) => {
@@ -209,22 +225,51 @@ function CDramaMediaLensApp() {
             return [actor.id, posts] as const;
           })
         );
-        const mapped: Record<string, WeiboPost[]> = {};
-        for (const [id, list] of postEntries) {
-          mapped[id] = list;
-        }
-        setPostsByActor(mapped);
+        if (activeOwnerIdRef.current !== nextUser.uid) return;
 
-        const latestChecked = loadedActors
-          .map((a) => a.lastCheckedAt)
-          .filter(Boolean)
-          .sort()
-          .pop();
+        const validActorIds = new Set(loadedActors.map((a) => a.id));
+        const mapped: Record<string, WeiboPost[]> = {};
+
+        // Carry over cached posts for tracked actors beyond the initial 15 fetched
+        for (const [cachedId, cachedList] of Object.entries(postsByActorRef.current)) {
+          if (validActorIds.has(cachedId) && !switchedAccount) {
+            mapped[cachedId] = mergeAndPrunePosts(cachedList);
+          }
+        }
+        for (const [id, list] of postEntries) {
+          const prior = switchedAccount ? [] : postsByActorRef.current[id] || [];
+          mapped[id] = mergeAndPrunePosts(list, prior);
+        }
+
+        const prunedAlerts = pruneAlertsList(loadedAlerts, MAX_CACHED_ALERTS);
+        const latestChecked =
+          loadedActors
+            .map((a) => a.lastCheckedAt)
+            .filter(Boolean)
+            .sort()
+            .pop() || '';
+
+        setActors(loadedActors);
+        setAlerts(prunedAlerts);
+        setPostsByActor(mapped);
         if (latestChecked) {
           setLastGlobalCheck(latestChecked);
         }
+
+        writeFeedCache({
+          ownerId: nextUser.uid,
+          settings: profile,
+          actors: loadedActors,
+          postsByActor: mapped,
+          alerts: prunedAlerts,
+          lastGlobalCheck: latestChecked,
+        });
       } catch {
-        showToast('Signed in, but cloud data could not be loaded right now.');
+        showToast(
+          !switchedAccount && Object.keys(postsByActorRef.current).length > 0
+            ? 'Showing cached feed — cloud sync unavailable right now.'
+            : 'Signed in, but cloud data could not be loaded right now.'
+        );
       } finally {
         setSyncing(false);
       }
@@ -233,22 +278,21 @@ function CDramaMediaLensApp() {
     return () => unsubscribe();
   }, [showToast]);
 
-  // Persist local/guest mode watchlist & alerts automatically in browser storage
+  // Persist pruned feed snapshot automatically for both Local mode and signed-in accounts
   useEffect(() => {
-    if (!authReady || user) return;
-    try {
-      const snapshot: LocalSnapshot = {
-        settings,
-        actors,
-        postsByActor,
-        alerts,
-        lastGlobalCheck,
-      };
-      window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snapshot));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [authReady, user, settings, actors, postsByActor, alerts, lastGlobalCheck]);
+    if (!authReady || syncing) return;
+    const ownerId = user?.uid || 'local';
+    if (activeOwnerIdRef.current !== ownerId) return;
+
+    writeFeedCache({
+      ownerId,
+      settings,
+      actors,
+      postsByActor,
+      alerts,
+      lastGlobalCheck,
+    });
+  }, [authReady, syncing, user, settings, actors, postsByActor, alerts, lastGlobalCheck]);
 
   const handleSignIn = async () => {
     try {
@@ -320,7 +364,12 @@ function CDramaMediaLensApp() {
 
         const updatedKnownIds = Array.from(
           new Set([...normalizedPosts.map((p) => p.postId), ...actor.knownPostIds])
-        ).slice(0, 40);
+        ).slice(0, MAX_KNOWN_POST_IDS_PER_ACTOR);
+
+        const mergedPosts = mergeAndPrunePosts(
+          normalizedPosts,
+          isInitialAdd ? [] : postsByActorRef.current[actor.id] || []
+        );
 
         const newPhotoCountAdded = freshPosts.reduce(
           (sum, p) => sum + Math.max(p.photos.length, p.photoCount > 0 ? p.photoCount : 1),
@@ -338,8 +387,8 @@ function CDramaMediaLensApp() {
           followersText: data.profile.followersText || actor.followersText,
           sourceMode: data.sourceMode,
           lastCheckedAt: checkedAt,
-          lastPostId: normalizedPosts[0]?.postId || actor.lastPostId,
-          lastPostCreatedAt: normalizedPosts[0]?.postedAt || actor.lastPostCreatedAt,
+          lastPostId: mergedPosts[0]?.postId || actor.lastPostId,
+          lastPostCreatedAt: mergedPosts[0]?.postedAt || actor.lastPostCreatedAt,
           newPhotoCount: isInitialAdd
             ? 0
             : actor.newPhotoCount + newPhotoCountAdded,
@@ -352,13 +401,13 @@ function CDramaMediaLensApp() {
         });
         setPostsByActor((prev) => ({
           ...prev,
-          [actor.id]: normalizedPosts,
+          [actor.id]: mergedPosts,
         }));
         setLastGlobalCheck(checkedAt);
 
         if (user) {
           await saveActorDoc(user.uid, updatedActor, isInitialAdd);
-          await saveActorPosts(user.uid, actor.id, normalizedPosts);
+          await saveActorPosts(user.uid, actor.id, mergedPosts);
         }
 
         // Create alerts for newly detected posts (when actor alerts are on)
@@ -388,7 +437,7 @@ function CDramaMediaLensApp() {
           }
 
           if (createdAlerts.length > 0) {
-            setAlerts((prev) => [...createdAlerts, ...prev].slice(0, 80));
+            setAlerts((prev) => pruneAlertsList([...createdAlerts, ...prev], MAX_CACHED_ALERTS));
             if (settings.soundAlerts) playAlertChime();
             if (settings.browserAlerts) {
               sendBrowserNotification(
@@ -623,13 +672,7 @@ function CDramaMediaLensApp() {
         merged.push(p);
       }
     }
-    return merged.sort((a, b) => {
-      if (a.isNew && !b.isNew) return -1;
-      if (!a.isNew && b.isNew) return 1;
-      if (a.photos.length > 0 && b.photos.length === 0) return -1;
-      if (a.photos.length === 0 && b.photos.length > 0) return 1;
-      return 0;
-    });
+    return merged.sort((a, b) => comparePostsByDate(a, b, 'desc'));
   }, [actors, postsByActor]);
 
   const unreadCount = useMemo(
@@ -637,9 +680,10 @@ function CDramaMediaLensApp() {
     [alerts]
   );
 
-  // Restore exact open photo viewer & scroll position once data loads after an iOS reload
+  // Restore exact open photo viewer & scroll position as soon as cached or synced data is ready
   useEffect(() => {
-    if (!authReady || syncing) return;
+    const hasCachedContent = allPosts.length > 0 || actors.length > 0;
+    if (!hasCachedContent && (!authReady || syncing)) return;
 
     if (!restoredLightboxRef.current && initialUIState.lightbox && allPosts.length > 0) {
       const saved = initialUIState.lightbox;
@@ -799,12 +843,16 @@ function CDramaMediaLensApp() {
           <div className="flex flex-wrap items-center gap-2">
             <span>
               {!isOnline
-                ? 'Offline — showing saved local watchlist'
+                ? 'Offline — showing cached feed'
                 : authReady && user
                 ? `Synced as ${user.displayName || user.email}`
                 : 'Local mode — saved in this browser'}
             </span>
-            {syncing && <span className="text-[#8E8E98]">· Loading...</span>}
+            {syncing && (
+              <span className="text-[#8E8E98]">
+                {allPosts.length > 0 ? '· Refreshing...' : '· Loading...'}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-4">
