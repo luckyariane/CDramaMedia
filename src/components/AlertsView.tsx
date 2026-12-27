@@ -74,6 +74,9 @@ export function AlertsView({
                   </button>
                 ))}
               </div>
+              <p className="text-[11px] text-[#8E8E98] leading-snug">
+                Also checks automatically when you open the app if the last refresh was over an hour ago.
+              </p>
             </div>
 
             {/* Notification toggles */}

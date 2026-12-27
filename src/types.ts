@@ -76,6 +76,10 @@ export interface DiscoveryResult {
   category: string;
   description: string;
   recentNote: string;
+  verifiedType?: 'blue' | 'yellow' | 'none';
+  followersText?: string;
+  lastPostedAt?: string;
+  lastPostedSortKey?: string;
   sourceUrl?: string;
   sourceTitle?: string;
 }

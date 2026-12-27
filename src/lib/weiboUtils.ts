@@ -223,6 +223,11 @@ export function sendBrowserNotification(title: string, body: string): void {
   }
 }
 
+export function hasChineseText(text: string | undefined | null): boolean {
+  if (!text) return false;
+  return /[\u3400-\u9fff]/.test(text);
+}
+
 export function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'WL';
@@ -233,10 +238,11 @@ export function getInitials(name: string): string {
 export const DISCOVERY_CATEGORIES = [
   'All',
   'C-Drama Leads',
+  'Official Shows',
+  'Official Studios',
   'Film Actors',
   'Editorial & Fashion',
   'Music & Stage',
-  'Official Studios',
 ] as const;
 
 export const QUICK_DISCOVER_PROMPTS: Array<{
@@ -245,7 +251,7 @@ export const QUICK_DISCOVER_PROMPTS: Array<{
   category: string;
 }> = [
   { label: 'Popular C-Drama actors', query: 'popular Chinese drama actors active on Weibo', category: 'C-Drama Leads' },
-  { label: 'Award-winning film actors', query: 'top Chinese film actors official Weibo studio pages', category: 'Film Actors' },
-  { label: 'Fashion week editorial stars', query: 'Chinese actors fashion magazine photoshoot Weibo', category: 'Editorial & Fashion' },
+  { label: 'Official drama pages', query: 'official Chinese drama show Weibo accounts', category: 'Official Shows' },
   { label: 'Actor official studios', query: 'official actor studio Weibo accounts high resolution photos', category: 'Official Studios' },
+  { label: 'Fashion week editorial stars', query: 'Chinese actors fashion magazine photoshoot Weibo', category: 'Editorial & Fashion' },
 ];

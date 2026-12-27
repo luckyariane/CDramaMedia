@@ -1,10 +1,31 @@
-import { useState } from 'react';
-import { Check, ExternalLink, Plus, Search } from 'lucide-react';
+import { Fragment, useState } from 'react';
+import { BadgeCheck, Check, ChevronDown, ExternalLink, Languages, Plus, Search } from 'lucide-react';
 import type { DiscoveryResult, TrackedActor } from '../types';
-import { DISCOVERY_CATEGORIES, isSafeHttpUrl, QUICK_DISCOVER_PROMPTS } from '../lib/weiboUtils';
+import {
+  DISCOVERY_CATEGORIES,
+  hasChineseText,
+  isSafeHttpUrl,
+  QUICK_DISCOVER_PROMPTS,
+} from '../lib/weiboUtils';
 
 const SPOTLIGHT_ACTOR_URL = '/src/assets/images/actor_portrait_spotlight_1798305249539.jpg';
 const BACKSTAGE_ACTRESS_URL = '/src/assets/images/actor_editorial_backstage_1798305249679.jpg';
+
+function compareSortKeysDesc(a?: string, b?: string): number {
+  const ka = (a || '').replace(/\D/g, '');
+  const kb = (b || '').replace(/\D/g, '');
+  if (!ka && !kb) return 0;
+  if (!ka) return 1;
+  if (!kb) return -1;
+  try {
+    const ba = BigInt(ka);
+    const bb = BigInt(kb);
+    if (ba === bb) return 0;
+    return bb > ba ? 1 : -1;
+  } catch {
+    return kb.localeCompare(ka);
+  }
+}
 
 interface DiscoverViewProps {
   trackedActors: TrackedActor[];
@@ -15,21 +36,55 @@ interface DiscoverViewProps {
 export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: DiscoverViewProps) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string>('All');
+  const [sortMode, setSortMode] = useState<'recent' | 'default'>('recent');
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [results, setResults] = useState<DiscoveryResult[]>([]);
   const [citations, setCitations] = useState<Array<{ url: string; title?: string }>>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [nextPage, setNextPage] = useState(1);
+  const [activeSearchQuery, setActiveSearchQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState('All');
   const [error, setError] = useState('');
   const [trackingKey, setTrackingKey] = useState<string | null>(null);
+  const [translatingUids, setTranslatingUids] = useState<Set<string>>(new Set());
+  const [translatingAll, setTranslatingAll] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
+  const [newBatchStartUid, setNewBatchStartUid] = useState<string | null>(null);
 
   const trackedLookup = new Set(
-    trackedActors.flatMap((a) => [a.weiboUid.toLowerCase(), a.name.toLowerCase()])
+    trackedActors.flatMap((a) =>
+      [a.weiboUid, a.name, a.chineseName].filter(Boolean).map((v) => v.toLowerCase())
+    )
   );
 
-  const runSearch = async (searchQuery: string, searchCategory: string) => {
-    setLoading(true);
-    setError('');
-    setHasSearched(true);
+  const untranslatedCount = results.filter((r) => hasChineseText(r.name)).length;
+
+  const runSearch = async (
+    searchQuery: string,
+    searchCategory: string,
+    options: {
+      append?: boolean;
+      offset?: number;
+      page?: number;
+      existingUids?: string[];
+      sort?: 'recent' | 'default';
+    } = {}
+  ) => {
+    const isAppend = Boolean(options.append);
+    const activeSort = options.sort ?? sortMode;
+    if (isAppend) {
+      setLoadingMore(true);
+    } else {
+      setLoading(true);
+      setError('');
+      setHasSearched(true);
+      setActiveSearchQuery(searchQuery);
+      setActiveCategory(searchCategory);
+      setNewBatchStartUid(null);
+    }
+
     try {
       const res = await fetch('/api/weibo/discover', {
         method: 'POST',
@@ -37,31 +92,168 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
         body: JSON.stringify({
           query: searchQuery.trim() || 'popular actors active on Weibo with recent photo posts',
           category: searchCategory,
+          sort: activeSort,
+          offset: options.offset ?? 0,
+          page: options.page ?? 1,
+          excludeUids: options.existingUids ?? [],
         }),
       });
       const data = (await res.json()) as {
         results?: DiscoveryResult[];
+        hasMore?: boolean;
+        nextOffset?: number;
+        nextPage?: number;
         citations?: Array<{ url: string; title?: string }>;
         error?: string;
       };
       if (!res.ok) {
-        setError(data.error || 'Could not search accounts right now.');
-        setResults([]);
-        setCitations([]);
+        if (!isAppend) {
+          setError(data.error || 'Could not search accounts right now.');
+          setResults([]);
+          setCitations([]);
+          setHasMore(false);
+        } else {
+          onToast(data.error || 'Could not load more accounts right now.');
+        }
         return;
       }
-      setResults(Array.isArray(data.results) ? data.results : []);
+
+      const incoming = Array.isArray(data.results) ? data.results : [];
+      if (isAppend) {
+        const existingSet = new Set(options.existingUids ?? []);
+        const uniqueIncoming = incoming.filter((r) => !existingSet.has(r.weiboUid));
+        const orderedIncoming =
+          activeSort === 'recent'
+            ? [...uniqueIncoming].sort((a, b) =>
+                compareSortKeysDesc(a.lastPostedSortKey, b.lastPostedSortKey)
+              )
+            : uniqueIncoming;
+
+        if (orderedIncoming.length > 0) {
+          setNewBatchStartUid(orderedIncoming[0].weiboUid);
+          setResults((prev) => {
+            const seen = new Set(prev.map((r) => r.weiboUid));
+            const unique = orderedIncoming.filter((r) => !seen.has(r.weiboUid));
+            return [...prev, ...unique];
+          });
+        } else {
+          onToast('No more matching accounts found.');
+        }
+      } else {
+        setResults(incoming);
+        setNewBatchStartUid(null);
+      }
+
       setCitations(Array.isArray(data.citations) ? data.citations : []);
+      setHasMore(Boolean(data.hasMore));
+      setNextOffset(typeof data.nextOffset === 'number' ? data.nextOffset : 0);
+      setNextPage(typeof data.nextPage === 'number' ? data.nextPage : 2);
     } catch {
-      setError('Network error while searching public Weibo profiles.');
+      if (!isAppend) {
+        setError('Network error while searching public Weibo profiles.');
+      } else {
+        onToast('Network error while loading more accounts.');
+      }
     } finally {
       setLoading(false);
+      setLoadingMore(false);
+    }
+  };
+
+  const handleSortChange = (nextSort: 'recent' | 'default') => {
+    setSortMode(nextSort);
+    if (hasSearched) {
+      if (nextSort === 'recent' && results.length > 0 && results.some((r) => r.lastPostedSortKey)) {
+        setNewBatchStartUid(null);
+        setResults((prev) =>
+          [...prev].sort((a, b) => compareSortKeysDesc(a.lastPostedSortKey, b.lastPostedSortKey))
+        );
+      } else {
+        void runSearch(activeSearchQuery, activeCategory, {
+          append: false,
+          offset: 0,
+          page: 1,
+          existingUids: [],
+          sort: nextSort,
+        });
+      }
+    }
+  };
+
+  const translateSingle = async (item: DiscoveryResult, silent = false): Promise<boolean> => {
+    const sourceText = item.chineseName || item.name;
+    if (!sourceText) return false;
+    setTranslatingUids((prev) => new Set(prev).add(item.weiboUid));
+    try {
+      const res = await fetch('/api/weibo/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: sourceText,
+          weiboUid: item.weiboUid,
+        }),
+      });
+      const data = (await res.json()) as {
+        englishName?: string;
+        translated?: boolean;
+      };
+      if (res.ok && data.englishName && data.translated) {
+        setResults((prev) =>
+          prev.map((r) =>
+            r.weiboUid === item.weiboUid ? { ...r, name: data.englishName! } : r
+          )
+        );
+        return true;
+      }
+      if (!silent) {
+        onToast('No automatic translation found — you can add your own English tag after tracking.');
+      }
+      return false;
+    } catch {
+      if (!silent) {
+        onToast('Could not translate this account name right now.');
+      }
+      return false;
+    } finally {
+      setTranslatingUids((prev) => {
+        const next = new Set(prev);
+        next.delete(item.weiboUid);
+        return next;
+      });
+    }
+  };
+
+  const handleTranslateAll = async () => {
+    if (translatingAll) return;
+    const targets = results.filter((r) => hasChineseText(r.name));
+    if (targets.length === 0) return;
+    setTranslatingAll(true);
+    try {
+      const outcomes = await Promise.all(targets.map((item) => translateSingle(item, true)));
+      const successCount = outcomes.filter(Boolean).length;
+      onToast(
+        successCount > 0
+          ? `Translated ${successCount} account name${successCount === 1 ? '' : 's'}.`
+          : 'Could not translate those names right now.'
+      );
+    } finally {
+      setTranslatingAll(false);
     }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void runSearch(query, category);
+    void runSearch(query, category, { append: false, offset: 0, page: 1, existingUids: [] });
+  };
+
+  const handleLoadMore = () => {
+    if (loadingMore || !hasMore) return;
+    void runSearch(activeSearchQuery, activeCategory, {
+      append: true,
+      offset: nextOffset,
+      page: nextPage,
+      existingUids: results.map((r) => r.weiboUid),
+    });
   };
 
   const handleTrack = async (item: DiscoveryResult) => {
@@ -81,10 +273,10 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
       <section className="space-y-5">
         <div className="space-y-1.5 max-w-2xl">
           <h1 className="font-display text-3xl font-semibold tracking-tight text-balance text-[#F4F4F5]">
-            Discover public actor pages
+            Discover actors &amp; official shows
           </h1>
           <p className="text-sm text-[#A1A1AA] leading-relaxed">
-            Search by actor name, Chinese name, drama title, or studio name (e.g. &ldquo;Hou Minghao studio&rdquo; or &ldquo;侯明昊工作室&rdquo;) to find verified public Weibo accounts.
+            Browse accounts sorted by their latest Weibo photo updates, translate Chinese titles in one tap, or search any actor, studio, or drama title.
           </p>
         </div>
 
@@ -95,7 +287,7 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search actor name, Chinese name, drama title, or studio..."
+              placeholder="Search actor, drama title, studio, or Chinese name..."
               className="w-full pl-10 pr-4 py-2.5 text-sm bg-[#1A1A1E] text-[#F4F4F5] placeholder-[#71717A] border border-[#2C2C33] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]/30 focus:border-[#DC2626]"
             />
           </div>
@@ -116,7 +308,8 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
               type="button"
               onClick={() => {
                 setCategory(cat);
-                void runSearch(query, cat);
+                setQuery('');
+                void runSearch('', cat, { append: false, offset: 0, page: 1, existingUids: [] });
               }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 category === cat ? 'bg-[#2C2C33] text-[#F4F4F5]' : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
@@ -154,49 +347,150 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
         <div className="bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-8 text-center space-y-2">
           <h2 className="font-display text-xl font-semibold text-[#F4F4F5]">No matching accounts found</h2>
           <p className="text-sm text-[#A1A1AA] max-w-md mx-auto">
-            Try searching with the actor&apos;s Chinese name (for example &ldquo;侯明昊工作室&rdquo;) or paste their direct Weibo profile URL into the Feed or Tracked tab.
+            Try adding &ldquo;official&rdquo; or &ldquo;drama&rdquo; after a show title, searching its Chinese name (for example &ldquo;长月烬明&rdquo;), or pasting a direct Weibo profile URL into Feed or Tracked.
           </p>
         </div>
       )}
 
-      {/* Live Search Results */}
+      {/* Live Search & Category Results */}
       {!loading && results.length > 0 && (
-        <div className="space-y-5">
-          <div className="flex items-center justify-between border-b border-[#2C2C33] pb-2">
-            <h2 className="font-display text-xl font-semibold text-[#F4F4F5]">Suggested accounts</h2>
-            <span className="text-xs text-[#8E8E98] font-mono-tabular">
-              {results.length} found
-            </span>
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2C2C33] pb-3">
+            <div className="flex flex-wrap items-baseline gap-2.5">
+              <h2 className="font-display text-xl font-semibold text-[#F4F4F5]">
+                {activeSearchQuery.trim()
+                  ? `Results for “${activeSearchQuery.trim()}”`
+                  : activeCategory === 'All'
+                  ? 'Suggested accounts'
+                  : activeCategory}
+              </h2>
+              <span className="text-xs text-[#8E8E98] font-mono-tabular">
+                {results.length} shown
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {untranslatedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleTranslateAll()}
+                  disabled={translatingAll}
+                  className="px-3 py-1.5 text-xs font-medium bg-[#1A1A1E] border border-[#2C2C33] hover:border-[#F4F4F5] text-[#F4F4F5] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-55"
+                >
+                  <Languages className="w-3.5 h-3.5" />
+                  {translatingAll ? 'Translating...' : `Translate all (${untranslatedCount})`}
+                </button>
+              )}
+
+              <div className="flex items-center gap-1 p-0.5 bg-[#1A1A1E] border border-[#2C2C33] rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => handleSortChange('recent')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    sortMode === 'recent'
+                      ? 'bg-[#2C2C33] text-[#F4F4F5]'
+                      : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
+                  }`}
+                >
+                  Recent updates
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSortChange('default')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    sortMode === 'default'
+                      ? 'bg-[#2C2C33] text-[#F4F4F5]'
+                      : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
+                  }`}
+                >
+                  Best match
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {results.map((item) => {
-              const key = `${item.name}_${item.weiboUid}`;
-              const isTracked =
-                trackedLookup.has(item.weiboUid.toLowerCase()) ||
-                trackedLookup.has(item.name.toLowerCase());
-              return (
-                <article
-                  key={key}
-                  className="bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-5 flex flex-col justify-between gap-4"
-                >
+            {(() => {
+              const newBatchStartIndex = newBatchStartUid
+                ? results.findIndex((r) => r.weiboUid === newBatchStartUid)
+                : -1;
+              return results.map((item, idx) => {
+                const key = `${item.weiboUid}`;
+                const isTranslating = translatingUids.has(item.weiboUid);
+                const needsTranslation = hasChineseText(item.name);
+                const isNewBatchStart = newBatchStartIndex >= 0 && idx === newBatchStartIndex;
+                const isInNewBatch = newBatchStartIndex >= 0 && idx >= newBatchStartIndex;
+                const isTracked =
+                  trackedLookup.has(item.weiboUid.toLowerCase()) ||
+                  trackedLookup.has(item.name.toLowerCase()) ||
+                  (Boolean(item.chineseName) && trackedLookup.has(item.chineseName.toLowerCase()));
+                return (
+                  <Fragment key={key}>
+                    {isNewBatchStart && (
+                      <div className="sm:col-span-2 lg:col-span-3 flex items-center gap-3 pt-2">
+                        <div className="h-px flex-1 bg-[#2C2C33]" />
+                        <span className="text-xs text-[#A1A1AA] whitespace-nowrap font-mono-tabular">
+                          Newly loaded ({results.length - idx})
+                        </span>
+                        <div className="h-px flex-1 bg-[#2C2C33]" />
+                      </div>
+                    )}
+                    <article
+                      className={`bg-[#1A1A1E] border rounded-xl p-5 flex flex-col justify-between gap-4 ${
+                        isInNewBatch ? 'border-[#3F3F46]' : 'border-[#2C2C33]'
+                      }`}
+                    >
                   <div className="space-y-2.5">
                     <div>
-                      <h3 className="font-display text-lg font-semibold leading-snug text-[#F4F4F5]">
-                        {item.name}
-                      </h3>
+                      <div className="flex items-start gap-1.5">
+                        <h3 className="font-display text-lg font-semibold leading-snug text-[#F4F4F5] min-w-0">
+                          {item.name}
+                        </h3>
+                        {item.verifiedType === 'blue' && (
+                          <BadgeCheck
+                            className="w-4 h-4 text-[#60A5FA] shrink-0 mt-1"
+                            aria-label="Official verified page"
+                          />
+                        )}
+                      </div>
                       <div className="text-xs text-[#8E8E98] flex flex-wrap items-center gap-1.5 mt-0.5">
                         {item.chineseName && item.chineseName !== item.name && (
                           <>
-                            <span>{item.chineseName}</span>
+                            <span className="truncate max-w-[160px]">{item.chineseName}</span>
                             <span aria-hidden="true">·</span>
                           </>
                         )}
                         <span>{item.category}</span>
+                        {item.followersText && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono-tabular">{item.followersText} followers</span>
+                          </>
+                        )}
+                        {item.lastPostedAt && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono-tabular text-[#D4D4D8]">
+                              Updated {item.lastPostedAt}
+                            </span>
+                          </>
+                        )}
                       </div>
+
+                      {needsTranslation && (
+                        <button
+                          type="button"
+                          onClick={() => void translateSingle(item)}
+                          disabled={isTranslating}
+                          className="mt-2 text-xs font-medium text-[#EF4444] hover:text-[#F87171] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          <Languages className="w-3.5 h-3.5" />
+                          {isTranslating ? 'Translating...' : 'Translate name'}
+                        </button>
+                      )}
                     </div>
 
-                    <p className="text-sm text-[#A1A1AA] leading-relaxed">
+                    <p className="text-sm text-[#A1A1AA] leading-relaxed line-clamp-3">
                       {item.description}
                     </p>
 
@@ -211,7 +505,7 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
                     <button
                       type="button"
                       onClick={() => handleTrack(item)}
-                      disabled={isTracked || trackingKey === key}
+                      disabled={isTracked || trackingKey === `${item.name}_${item.weiboUid}`}
                       className={`px-3.5 py-2 text-xs font-medium rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                         isTracked
                           ? 'bg-[#232328] text-[#A1A1AA] cursor-default'
@@ -226,7 +520,7 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
                       ) : (
                         <>
                           <Plus className="w-3.5 h-3.5" />
-                          {trackingKey === key ? 'Adding...' : 'Track Account'}
+                          {trackingKey === `${item.name}_${item.weiboUid}` ? 'Adding...' : 'Track Account'}
                         </>
                       )}
                     </button>
@@ -244,11 +538,31 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
                         </a>
                       )}
                     </div>
-                  </div>
-                </article>
+                    </div>
+                  </article>
+                </Fragment>
               );
-            })}
+            });
+            })()}
           </div>
+
+          {hasMore && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={handleLoadMore}
+                disabled={loadingMore}
+                className="px-5 py-2.5 text-sm font-medium bg-[#1A1A1E] border border-[#2C2C33] hover:border-[#F4F4F5] text-[#F4F4F5] rounded-lg transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-55"
+              >
+                <ChevronDown className="w-4 h-4" />
+                {loadingMore
+                  ? 'Loading more accounts...'
+                  : activeSearchQuery.trim()
+                  ? 'Load more results'
+                  : `Show more in ${activeCategory}`}
+              </button>
+            </div>
+          )}
 
           {citations.length > 0 && (
             <div className="pt-4 border-t border-[#2C2C33] space-y-2">
@@ -260,7 +574,7 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
                     href={c.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-[#A1A1AA] hover:text-[#EF4444] underline underline-offset-4 truncate max-w-[260px]"
+                    className="text-[#A1A1AA] hover:text-[#EF4444] underline underline-offset-4 truncate max-w-[320px]"
                   >
                     {c.title || c.url}
                   </a>
@@ -277,10 +591,9 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
           <button
             type="button"
             onClick={() => {
-              const prompt = QUICK_DISCOVER_PROMPTS[0];
-              setQuery(prompt.query);
-              setCategory(prompt.category);
-              void runSearch(prompt.query, prompt.category);
+              setQuery('');
+              setCategory('Official Shows');
+              void runSearch('', 'Official Shows', { append: false, offset: 0, page: 1, existingUids: [] });
             }}
             className="group text-left bg-[#1A1A1E] border border-[#2C2C33] rounded-xl overflow-hidden flex flex-col sm:flex-row cursor-pointer hover:border-[#3F3F46] transition-colors"
           >
@@ -294,16 +607,16 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
             </div>
             <div className="p-6 flex flex-col justify-between gap-4">
               <div className="space-y-1.5">
-                <div className="text-xs text-[#8E8E98]">Featured collection · C-Drama &amp; Film</div>
+                <div className="text-xs text-[#8E8E98]">Featured collection · Official Dramas</div>
                 <h2 className="font-display text-2xl font-semibold leading-tight text-[#F4F4F5]">
-                  Leading drama actors
+                  Official show pages
                 </h2>
                 <p className="text-sm text-[#A1A1AA] leading-relaxed">
-                  Find active public Weibo pages for popular television and film leads posting stills and event shoots.
+                  Browse official C-drama Weibo feeds sorted by their latest photo updates, with one-tap English translation.
                 </p>
               </div>
               <span className="text-xs font-medium text-[#EF4444] group-hover:underline underline-offset-4">
-                Browse live suggestions
+                Browse active shows
               </span>
             </div>
           </button>
@@ -311,10 +624,9 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
           <button
             type="button"
             onClick={() => {
-              const prompt = QUICK_DISCOVER_PROMPTS[2];
-              setQuery(prompt.query);
-              setCategory(prompt.category);
-              void runSearch(prompt.query, prompt.category);
+              setQuery('');
+              setCategory('Official Studios');
+              void runSearch('', 'Official Studios', { append: false, offset: 0, page: 1, existingUids: [] });
             }}
             className="group text-left bg-[#1A1A1E] border border-[#2C2C33] rounded-xl overflow-hidden flex flex-col sm:flex-row cursor-pointer hover:border-[#3F3F46] transition-colors"
           >
@@ -328,16 +640,16 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
             </div>
             <div className="p-6 flex flex-col justify-between gap-4">
               <div className="space-y-1.5">
-                <div className="text-xs text-[#8E8E98]">Featured collection · Editorial &amp; Studio</div>
+                <div className="text-xs text-[#8E8E98]">Featured collection · Actors &amp; Studios</div>
                 <h2 className="font-display text-2xl font-semibold leading-tight text-[#F4F4F5]">
-                  Fashion &amp; studio feeds
+                  Actors &amp; studio feeds
                 </h2>
                 <p className="text-sm text-[#A1A1AA] leading-relaxed">
-                  Official actor studios often publish the highest-resolution magazine covers and behind-the-scenes portraits.
+                  Browse verified actor and studio pages ranked by who posted most recently, with magazine covers and shoots.
                 </p>
               </div>
               <span className="text-xs font-medium text-[#EF4444] group-hover:underline underline-offset-4">
-                Explore editorial accounts
+                Explore active studios
               </span>
             </div>
           </button>
@@ -353,9 +665,9 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
               key={item.label}
               type="button"
               onClick={() => {
-                setQuery(item.query);
+                setQuery('');
                 setCategory(item.category);
-                void runSearch(item.query, item.category);
+                void runSearch('', item.category, { append: false, offset: 0, page: 1, existingUids: [] });
               }}
               className="px-3 py-1.5 text-xs font-medium bg-[#1A1A1E] border border-[#2C2C33] hover:border-[#F4F4F5] text-[#F4F4F5] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >

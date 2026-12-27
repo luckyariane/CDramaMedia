@@ -1,7 +1,26 @@
 import { useState } from 'react';
-import { Bell, BellOff, ExternalLink, LayoutGrid, List, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  Bell,
+  BellOff,
+  Check,
+  ExternalLink,
+  Languages,
+  LayoutGrid,
+  List,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { TrackedActor } from '../types';
-import { formatRelativeTime, getInitials, getProxyImageUrl, isSafeHttpUrl } from '../lib/weiboUtils';
+import {
+  formatRelativeTime,
+  getInitials,
+  getProxyImageUrl,
+  hasChineseText,
+  isSafeHttpUrl,
+} from '../lib/weiboUtils';
 
 interface TrackedViewProps {
   actors: TrackedActor[];
@@ -9,6 +28,8 @@ interface TrackedViewProps {
   onCheckActor: (actor: TrackedActor) => void;
   onToggleAlert: (actor: TrackedActor) => void;
   onRemoveActor: (actor: TrackedActor) => void;
+  onRenameActor: (actor: TrackedActor, newLabel: string) => Promise<void>;
+  onTranslateActor: (actor: TrackedActor) => Promise<string>;
   onAddByInput: (input: string) => Promise<void>;
   onGoToDiscover: () => void;
 }
@@ -19,12 +40,19 @@ export function TrackedView({
   onCheckActor,
   onToggleAlert,
   onRemoveActor,
+  onRenameActor,
+  onTranslateActor,
   onAddByInput,
   onGoToDiscover,
 }: TrackedViewProps) {
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [inputUrl, setInputUrl] = useState('');
   const [adding, setAdding] = useState(false);
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftLabel, setDraftLabel] = useState('');
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,6 +66,113 @@ export function TrackedView({
     }
   };
 
+  const startEditing = (actor: TrackedActor) => {
+    setEditingId(actor.id);
+    setDraftLabel(actor.name);
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+    setDraftLabel('');
+  };
+
+  const handleSaveLabel = async (actor: TrackedActor) => {
+    const cleaned = draftLabel.trim();
+    if (!cleaned || savingId === actor.id) return;
+    setSavingId(actor.id);
+    try {
+      await onRenameActor(actor, cleaned);
+      setEditingId(null);
+      setDraftLabel('');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleTranslate = async (actor: TrackedActor) => {
+    if (translatingId === actor.id) return;
+    setTranslatingId(actor.id);
+    try {
+      const translated = await onTranslateActor(actor);
+      if (translated) {
+        if (editingId === actor.id) {
+          setDraftLabel(translated);
+        } else {
+          setEditingId(actor.id);
+          setDraftLabel(translated);
+        }
+      }
+    } finally {
+      setTranslatingId(null);
+    }
+  };
+
+  const renderInlineEditor = (actor: TrackedActor) => {
+    const isSaving = savingId === actor.id;
+    const isTranslating = translatingId === actor.id;
+    const sourceHandle = actor.chineseName || actor.name;
+
+    return (
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleSaveLabel(actor);
+        }}
+        className="space-y-2.5 pt-1"
+      >
+        <div className="space-y-1">
+          <label className="block text-[11px] font-medium text-[#A1A1AA]">
+            English name or tag
+          </label>
+          <input
+            type="text"
+            value={draftLabel}
+            onChange={(e) => setDraftLabel(e.target.value)}
+            maxLength={120}
+            placeholder="e.g. Luo Yunxi Studio"
+            autoFocus
+            className="w-full px-3 py-1.5 text-sm bg-[#111113] text-[#F4F4F5] placeholder-[#71717A] border border-[#3F3F46] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]/30 focus:border-[#DC2626]"
+          />
+          {hasChineseText(sourceHandle) && (
+            <p className="text-[11px] text-[#8E8E98] truncate">
+              Original Weibo handle: {sourceHandle}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="submit"
+            disabled={isSaving || !draftLabel.trim()}
+            className="px-2.5 py-1.5 text-xs font-medium bg-[#F4F4F5] hover:bg-white text-[#111113] rounded-md flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <Check className="w-3.5 h-3.5" />
+            {isSaving ? 'Saving...' : 'Save'}
+          </button>
+          {hasChineseText(sourceHandle) && (
+            <button
+              type="button"
+              onClick={() => void handleTranslate(actor)}
+              disabled={isTranslating}
+              className="px-2.5 py-1.5 text-xs font-medium bg-[#232328] hover:bg-[#2C2C33] text-[#F4F4F5] rounded-md flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Languages className="w-3.5 h-3.5" />
+              {isTranslating ? 'Translating...' : 'Translate'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={cancelEditing}
+            className="px-2 py-1.5 text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#232328] rounded-md flex items-center gap-1 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+  };
+
   return (
     <div className="space-y-8">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
@@ -46,7 +181,7 @@ export function TrackedView({
             Tracked accounts
           </h1>
           <p className="text-sm text-[#A1A1AA]">
-            Monitor public Weibo actor pages by direct link or numeric UID without needing an account.
+            Monitor public Weibo actor pages by link or UID, and auto-translate or add your own English label to any account.
           </p>
         </div>
 
@@ -118,6 +253,8 @@ export function TrackedView({
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {actors.map((actor) => {
             const isChecking = checkingIds.has(actor.id);
+            const isEditing = editingId === actor.id;
+            const needsEnglishLabel = hasChineseText(actor.name);
             const avatarSrc = actor.avatarUrl ? getProxyImageUrl(actor.avatarUrl) : '';
             return (
               <article
@@ -145,19 +282,34 @@ export function TrackedView({
                       <div className="text-xs text-[#8E8E98] flex flex-wrap items-center gap-1.5 mt-0.5">
                         {actor.chineseName && actor.chineseName !== actor.name && (
                           <>
-                            <span className="truncate max-w-[120px]">{actor.chineseName}</span>
+                            <span className="truncate max-w-[140px]">{actor.chineseName}</span>
                             <span aria-hidden="true">·</span>
                           </>
                         )}
                         <span className="font-mono-tabular">UID {actor.weiboUid}</span>
                       </div>
+                      {!isEditing && needsEnglishLabel && (
+                        <button
+                          type="button"
+                          onClick={() => void handleTranslate(actor)}
+                          disabled={translatingId === actor.id}
+                          className="mt-2 text-[11px] font-medium text-[#EF4444] hover:text-[#F87171] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          <Languages className="w-3 h-3" />
+                          {translatingId === actor.id ? 'Translating...' : 'Translate / add English tag'}
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  {actor.verifiedReason && (
-                    <p className="text-xs text-[#A1A1AA] leading-relaxed line-clamp-2">
-                      {actor.verifiedReason}
-                    </p>
+                  {isEditing ? (
+                    renderInlineEditor(actor)
+                  ) : (
+                    actor.verifiedReason && (
+                      <p className="text-xs text-[#A1A1AA] leading-relaxed line-clamp-2">
+                        {actor.verifiedReason}
+                      </p>
+                    )
                   )}
 
                   <div className="text-xs text-[#8E8E98] flex flex-wrap items-center gap-2 font-mono-tabular pt-3 border-t border-[#222228]">
@@ -193,6 +345,19 @@ export function TrackedView({
                   </button>
 
                   <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => (isEditing ? cancelEditing() : startEditing(actor))}
+                      aria-label="Edit English label"
+                      title="Edit English label"
+                      className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                        isEditing
+                          ? 'text-[#F4F4F5] bg-[#2C2C33]'
+                          : 'text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#232328]'
+                      }`}
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => onToggleAlert(actor)}
@@ -247,12 +412,31 @@ export function TrackedView({
             <tbody className="divide-y divide-[#222228] text-sm">
               {actors.map((actor) => {
                 const isChecking = checkingIds.has(actor.id);
+                const isEditing = editingId === actor.id;
+                const needsEnglishLabel = hasChineseText(actor.name);
                 return (
                   <tr key={actor.id} className="hover:bg-[#232328]/60 transition-colors">
-                    <td className="py-3 px-4 font-medium text-[#F4F4F5]">
-                      {actor.name}
-                      {actor.chineseName && actor.chineseName !== actor.name && (
-                        <span className="text-xs text-[#8E8E98] ml-2">{actor.chineseName}</span>
+                    <td className="py-3 px-4 font-medium text-[#F4F4F5] min-w-[220px]">
+                      {isEditing ? (
+                        renderInlineEditor(actor)
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>{actor.name}</span>
+                          {actor.chineseName && actor.chineseName !== actor.name && (
+                            <span className="text-xs font-normal text-[#8E8E98]">{actor.chineseName}</span>
+                          )}
+                          {needsEnglishLabel && (
+                            <button
+                              type="button"
+                              onClick={() => void handleTranslate(actor)}
+                              disabled={translatingId === actor.id}
+                              className="text-[11px] font-medium text-[#EF4444] hover:text-[#F87171] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                            >
+                              <Languages className="w-3 h-3" />
+                              {translatingId === actor.id ? 'Translating...' : 'Translate'}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="py-3 px-4 text-xs font-mono-tabular text-[#A1A1AA]">
@@ -277,6 +461,14 @@ export function TrackedView({
                     </td>
                     <td className="py-3 px-4">
                       <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => (isEditing ? cancelEditing() : startEditing(actor))}
+                          className="p-1.5 text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#232328] rounded-md cursor-pointer"
+                          title="Edit English label"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => onCheckActor(actor)}

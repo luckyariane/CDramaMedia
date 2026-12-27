@@ -26,6 +26,7 @@ import {
   loadAlerts,
   loadPostsForActor,
   markAlertReadDoc,
+  renameActorDoc,
   saveActorDoc,
   saveActorPosts,
   saveAlertDoc,
@@ -34,6 +35,7 @@ import {
 } from './lib/firestoreStore';
 import {
   comparePostsByDate,
+  hasChineseText,
   playAlertChime,
   sendBrowserNotification,
   toSafeFirestoreId,
@@ -63,6 +65,16 @@ const DEFAULT_SETTINGS: UserSettings = {
   soundAlerts: true,
   browserAlerts: false,
 };
+
+const WAKE_CHECK_STALE_MS = 60 * 60 * 1000;
+const WAKE_CHECK_COOLDOWN_MS = 2 * 60 * 1000;
+
+function isCheckStale(lastCheckedIso: string): boolean {
+  if (!lastCheckedIso) return true;
+  const parsed = Date.parse(lastCheckedIso);
+  if (Number.isNaN(parsed)) return true;
+  return Date.now() - parsed >= WAKE_CHECK_STALE_MS;
+}
 
 function CDramaMediaLensApp() {
   const initialUIState = useMemo(() => readSavedUIState(), []);
@@ -105,6 +117,19 @@ function CDramaMediaLensApp() {
   activeTabRef.current = activeTab;
   const lightboxOpenRef = useRef(false);
   lightboxOpenRef.current = Boolean(lightbox);
+  const checkingAllRef = useRef(false);
+  checkingAllRef.current = checkingAll;
+  const isOnlineRef = useRef(isOnline);
+  isOnlineRef.current = isOnline;
+  const authReadyRef = useRef(authReady);
+  authReadyRef.current = authReady;
+  const syncingRef = useRef(syncing);
+  syncingRef.current = syncing;
+  const actorsRef = useRef<TrackedActor[]>(actors);
+  actorsRef.current = actors;
+  const lastGlobalCheckRef = useRef(lastGlobalCheck);
+  lastGlobalCheckRef.current = lastGlobalCheck;
+  const lastWakeAttemptRef = useRef(0);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -334,7 +359,7 @@ function CDramaMediaLensApp() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             input: actor.profileUrl || actor.weiboUid || actor.name,
-            name: actor.name,
+            name: hasChineseText(actor.name) ? '' : actor.name,
             chineseName: actor.chineseName,
             knownPostIds: isInitialAdd ? [] : actor.knownPostIds,
           }),
@@ -557,7 +582,8 @@ function CDramaMediaLensApp() {
       showToast('Add or discover an actor first to check for new photos.');
       return;
     }
-    if (checkingAll) return;
+    if (checkingAllRef.current) return;
+    checkingAllRef.current = true;
     setCheckingAll(true);
     let totalNewAlerts = 0;
     try {
@@ -570,9 +596,10 @@ function CDramaMediaLensApp() {
           : 'All tracked accounts checked — no new posts yet.'
       );
     } finally {
+      checkingAllRef.current = false;
       setCheckingAll(false);
     }
-  }, [actors, checkSingleActor, checkingAll, showToast]);
+  }, [actors, checkSingleActor, showToast]);
 
   // Optional auto-check timer
   useEffect(() => {
@@ -585,6 +612,48 @@ function CDramaMediaLensApp() {
     }, intervalMs);
     return () => window.clearInterval(id);
   }, [actors.length, handleCheckAll, settings.autoCheckMinutes]);
+
+  // Auto-run Check All when opening or waking the app if it hasn't been refreshed in the last hour
+  const handleCheckAllRef = useRef(handleCheckAll);
+  handleCheckAllRef.current = handleCheckAll;
+
+  useEffect(() => {
+    const maybeRunWakeCheck = () => {
+      if (!authReadyRef.current || syncingRef.current) return;
+      if (!isOnlineRef.current) return;
+      if (checkingAllRef.current) return;
+      if (actorsRef.current.length === 0) return;
+      if (!isCheckStale(lastGlobalCheckRef.current)) return;
+
+      const now = Date.now();
+      if (now - lastWakeAttemptRef.current < WAKE_CHECK_COOLDOWN_MS) return;
+      lastWakeAttemptRef.current = now;
+
+      void handleCheckAllRef.current();
+    };
+
+    if (authReady && !syncing && actors.length > 0 && document.visibilityState === 'visible') {
+      maybeRunWakeCheck();
+    }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        maybeRunWakeCheck();
+      }
+    };
+
+    const handlePageShow = () => {
+      maybeRunWakeCheck();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pageshow', handlePageShow);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [authReady, syncing, actors.length]);
 
   const handleToggleActorAlert = async (actor: TrackedActor) => {
     const next = !actor.alertsEnabled;
@@ -608,6 +677,65 @@ function CDramaMediaLensApp() {
       await deleteActorDoc(user.uid, actor.id);
     }
     showToast(`Removed ${actor.name} from watchlist.`);
+  };
+
+  const handleRenameActor = async (actor: TrackedActor, newLabel: string) => {
+    const cleaned = newLabel.trim().slice(0, 120);
+    if (!cleaned) return;
+    setActors((prev) =>
+      prev.map((a) => (a.id === actor.id ? { ...a, name: cleaned } : a))
+    );
+    setPostsByActor((prev) => {
+      const list = prev[actor.id];
+      if (!list) return prev;
+      return {
+        ...prev,
+        [actor.id]: list.map((p) => ({ ...p, actorName: cleaned })),
+      };
+    });
+    setAlerts((prev) =>
+      prev.map((al) => (al.actorId === actor.id ? { ...al, actorName: cleaned } : al))
+    );
+    if (user) {
+      try {
+        await renameActorDoc(user.uid, actor.id, cleaned);
+      } catch {
+        showToast('Saved locally, but could not sync the new label right now.');
+        return;
+      }
+    }
+    showToast(`Labeled account as "${cleaned}".`);
+  };
+
+  const handleTranslateActor = async (actor: TrackedActor): Promise<string> => {
+    const sourceText = actor.chineseName || actor.name;
+    try {
+      const res = await fetch('/api/weibo/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: sourceText,
+          weiboUid: actor.weiboUid,
+        }),
+      });
+      const data = (await res.json()) as {
+        englishName?: string;
+        translated?: boolean;
+        error?: string;
+      };
+      if (!res.ok) {
+        showToast(data.error || 'Could not translate this account name right now.');
+        return '';
+      }
+      if (data.englishName && data.translated) {
+        return data.englishName;
+      }
+      showToast('No automatic translation found — enter your own English tag below.');
+      return actor.name;
+    } catch {
+      showToast('Could not reach translation service. Enter your own English tag below.');
+      return '';
+    }
   };
 
   const handleUpdateSettings = async (patch: Partial<UserSettings>) => {
@@ -669,11 +797,21 @@ function CDramaMediaLensApp() {
     for (const actor of actors) {
       const list = postsByActor[actor.id] || [];
       for (const p of list) {
-        merged.push(p);
+        merged.push(
+          p.actorName === actor.name ? p : { ...p, actorName: actor.name }
+        );
       }
     }
     return merged.sort((a, b) => comparePostsByDate(a, b, 'desc'));
   }, [actors, postsByActor]);
+
+  const displayAlerts = useMemo(() => {
+    const actorMap = new Map(actors.map((a) => [a.id, a.name]));
+    return alerts.map((al) => {
+      const liveName = actorMap.get(al.actorId);
+      return liveName && liveName !== al.actorName ? { ...al, actorName: liveName } : al;
+    });
+  }, [actors, alerts]);
 
   const unreadCount = useMemo(
     () => alerts.filter((a) => !a.read).length,
@@ -888,7 +1026,7 @@ function CDramaMediaLensApp() {
           <FeedView
             actors={actors}
             posts={allPosts}
-            alerts={alerts}
+            alerts={displayAlerts}
             lastGlobalCheck={lastGlobalCheck}
             checkingAll={checkingAll}
             filterMode={feedFilter}
@@ -910,6 +1048,8 @@ function CDramaMediaLensApp() {
             onCheckActor={(actor) => void checkSingleActor(actor, false)}
             onToggleAlert={(actor) => void handleToggleActorAlert(actor)}
             onRemoveActor={(actor) => void handleRemoveActor(actor)}
+            onRenameActor={handleRenameActor}
+            onTranslateActor={handleTranslateActor}
             onAddByInput={handleAddByInput}
             onGoToDiscover={() => setActiveTab('discover')}
           />
@@ -925,7 +1065,7 @@ function CDramaMediaLensApp() {
 
         {activeTab === 'alerts' && (
           <AlertsView
-            alerts={alerts}
+            alerts={displayAlerts}
             settings={settings}
             notificationPermission={notificationPermission}
             onRequestBrowserAlerts={() => void handleRequestBrowserAlerts()}

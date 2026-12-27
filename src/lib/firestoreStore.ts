@@ -171,6 +171,19 @@ export async function toggleActorAlertDoc(uid: string, actorId: string, enabled:
   }
 }
 
+export async function renameActorDoc(uid: string, actorId: string, newName: string): Promise<void> {
+  const safeId = toSafeFirestoreId(actorId);
+  const path = `users/${uid}/actors/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'actors', safeId), {
+      name: clampStr(newName.trim() || 'Actor', 120),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 export async function clearActorNewCount(uid: string, actorId: string): Promise<void> {
   const safeId = toSafeFirestoreId(actorId);
   const path = `users/${uid}/actors/${safeId}`;

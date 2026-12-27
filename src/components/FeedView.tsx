@@ -335,7 +335,14 @@ export function FeedView({
         </div>
       ) : (
         <div className="space-y-6">
-          {filteredPosts.map((post) => (
+          {filteredPosts.map((post) => {
+            const actorRecord = post.actorId
+              ? actors.find((a) => a.id === post.actorId)
+              : undefined;
+            const displayName = actorRecord?.name || post.actorName;
+            const showOriginalZh =
+              actorRecord?.chineseName && actorRecord.chineseName !== displayName;
+            return (
             <article
               key={`${post.actorId || post.actorName}_${post.postId}`}
               id={`feed-post-${post.actorId || 'local'}-${post.postId}`}
@@ -346,8 +353,13 @@ export function FeedView({
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#8E8E98]">
                     <span className="font-display text-lg font-semibold text-[#F4F4F5]">
-                      {post.actorName}
+                      {displayName}
                     </span>
+                    {showOriginalZh && (
+                      <span className="text-xs text-[#8E8E98]">
+                        {actorRecord.chineseName}
+                      </span>
+                    )}
                     {post.isNew && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -468,7 +480,8 @@ export function FeedView({
                 </div>
               )}
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
