@@ -724,6 +724,7 @@ const VERIFIED_ACTORS: CuratedActor[] = [
 ];
 
 let cachedVisitorCookie: { cookie: string; expiresAt: number } | null = null;
+let inFlightVisitorCookie: Promise<string | null> | null = null;
 const ACTIVITY_CACHE_TTL_MS = 30 * 60 * 1000;
 const latestActivityCache = new Map<
   string,
@@ -1024,49 +1025,60 @@ async function getWeiboVisitorCookie(forceRefresh = false): Promise<string | nul
   if (!forceRefresh && cachedVisitorCookie && cachedVisitorCookie.expiresAt > Date.now()) {
     return cachedVisitorCookie.cookie;
   }
-  try {
-    const gvRes = await fetchWithTimeout(
-      'https://passport.weibo.com/visitor/genvisitor',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'User-Agent': DESKTOP_UA,
-          Referer: 'https://passport.weibo.com/visitor/visitor',
-        },
-        body: 'cb=gen_callback&fp=%7B%22os%22%3A%221%22%2C%22browser%22%3A%22Chrome126%2C0%2C0%2C0%22%2C%22fonts%22%3A%22undefined%22%2C%22screenInfo%22%3A%221920*1080*24%22%2C%22plugins%22%3A%22%22%7D',
-      },
-      WEIBO_FETCH_TIMEOUT_MS
-    );
-    const gvText = await gvRes.text();
-    const tidMatch = gvText.match(/"tid":"([^"]+)"/);
-    if (!tidMatch?.[1]) return null;
-
-    const incUrl = `https://passport.weibo.com/visitor/visitor?a=incarnate&t=${encodeURIComponent(tidMatch[1])}&w=2&c=095&gc=&cb=cross_domain&from=weibo&_rand=${Math.random()}`;
-    const incRes = await fetchWithTimeout(
-      incUrl,
-      {
-        headers: {
-          'User-Agent': DESKTOP_UA,
-          Referer: 'https://passport.weibo.com/visitor/visitor',
-        },
-      },
-      WEIBO_FETCH_TIMEOUT_MS
-    );
-    const incText = await incRes.text();
-    const subMatch = incText.match(/"sub":"([^"]+)"/);
-    const subpMatch = incText.match(/"subp":"([^"]+)"/);
-    if (!subMatch?.[1] || !subpMatch?.[1]) return null;
-
-    const cookie = `SUB=${subMatch[1]}; SUBP=${subpMatch[1]}`;
-    cachedVisitorCookie = {
-      cookie,
-      expiresAt: Date.now() + VISITOR_COOKIE_TTL_MS,
-    };
-    return cookie;
-  } catch {
-    return null;
+  if (!forceRefresh && inFlightVisitorCookie) {
+    return inFlightVisitorCookie;
   }
+
+  const requestPromise = (async () => {
+    try {
+      const gvRes = await fetchWithTimeout(
+        'https://passport.weibo.com/visitor/genvisitor',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': DESKTOP_UA,
+            Referer: 'https://passport.weibo.com/visitor/visitor',
+          },
+          body: 'cb=gen_callback&fp=%7B%22os%22%3A%221%22%2C%22browser%22%3A%22Chrome126%2C0%2C0%2C0%22%2C%22fonts%22%3A%22undefined%22%2C%22screenInfo%22%3A%221920*1080*24%22%2C%22plugins%22%3A%22%22%7D',
+        },
+        WEIBO_FETCH_TIMEOUT_MS
+      );
+      const gvText = await gvRes.text();
+      const tidMatch = gvText.match(/"tid":"([^"]+)"/);
+      if (!tidMatch?.[1]) return null;
+
+      const incUrl = `https://passport.weibo.com/visitor/visitor?a=incarnate&t=${encodeURIComponent(tidMatch[1])}&w=2&c=095&gc=&cb=cross_domain&from=weibo&_rand=${Math.random()}`;
+      const incRes = await fetchWithTimeout(
+        incUrl,
+        {
+          headers: {
+            'User-Agent': DESKTOP_UA,
+            Referer: 'https://passport.weibo.com/visitor/visitor',
+          },
+        },
+        WEIBO_FETCH_TIMEOUT_MS
+      );
+      const incText = await incRes.text();
+      const subMatch = incText.match(/"sub":"([^"]+)"/);
+      const subpMatch = incText.match(/"subp":"([^"]+)"/);
+      if (!subMatch?.[1] || !subpMatch?.[1]) return null;
+
+      const cookie = `SUB=${subMatch[1]}; SUBP=${subpMatch[1]}`;
+      cachedVisitorCookie = {
+        cookie,
+        expiresAt: Date.now() + VISITOR_COOKIE_TTL_MS,
+      };
+      return cookie;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    inFlightVisitorCookie = null;
+  });
+
+  inFlightVisitorCookie = requestPromise;
+  return requestPromise;
 }
 
 interface ParsedWeiboPhoto {
@@ -1984,8 +1996,13 @@ async function fetchWeiboAjaxStatus(
 async function tryDirectWeiboVisitorFetch(
   uid: string,
   knownPostIds: Set<string>,
-  retried = false
+  options: {
+    retried?: boolean;
+    detailSkipIds?: Set<string>;
+    skipTranslate?: boolean;
+  } = {}
 ): Promise<DirectCheckResult | null> {
+  const { retried = false, detailSkipIds, skipTranslate = false } = options;
   if (!NUMERIC_UID_REGEX.test(uid)) return null;
   const cookie = await getWeiboVisitorCookie(retried);
   if (!cookie) return null;
@@ -2017,7 +2034,11 @@ async function tryDirectWeiboVisitorFetch(
     ]);
 
     if ((profileRes.status === 403 || wallRes.status === 403) && !retried) {
-      return tryDirectWeiboVisitorFetch(uid, knownPostIds, true);
+      return tryDirectWeiboVisitorFetch(uid, knownPostIds, {
+        retried: true,
+        detailSkipIds,
+        skipTranslate,
+      });
     }
 
     const profileJson = (await profileRes.json().catch(() => null)) as {
@@ -2037,7 +2058,13 @@ async function tryDirectWeiboVisitorFetch(
     } | null;
 
     if (!profileJson || profileJson.ok !== 1 || !profileJson.data?.user?.screen_name) {
-      if (!retried) return tryDirectWeiboVisitorFetch(uid, knownPostIds, true);
+      if (!retried) {
+        return tryDirectWeiboVisitorFetch(uid, knownPostIds, {
+          retried: true,
+          detailSkipIds,
+          skipTranslate,
+        });
+      }
       return null;
     }
 
@@ -2100,7 +2127,12 @@ async function tryDirectWeiboVisitorFetch(
 
     const groups = Array.from(grouped.values());
     const enrichedDetails = await Promise.all(
-      groups.slice(0, 5).map((g) => fetchWeiboAjaxStatus(g.mid, cookie))
+      groups.slice(0, 5).map((g) => {
+        if (detailSkipIds?.has(g.mid)) {
+          return Promise.resolve(null);
+        }
+        return fetchWeiboAjaxStatus(g.mid, cookie);
+      })
     );
 
     const posts: ParsedWeiboPost[] = groups.map((g, idx) => {
@@ -2127,7 +2159,9 @@ async function tryDirectWeiboVisitorFetch(
     });
 
     const curated = VERIFIED_ACTORS.find((a) => a.weiboUid === uid);
-    const displayName = curated?.name || (await resolveEnglishName(screenName, uid));
+    const displayName = skipTranslate
+      ? screenName
+      : curated?.name || (await resolveEnglishName(screenName, uid));
 
     return {
       profile: {
@@ -2336,6 +2370,10 @@ async function startServer() {
     const knownPostIds = new Set<string>(
       rawKnownIds.filter((x: unknown): x is string => typeof x === 'string').slice(0, 60)
     );
+    const rawDetailSkipIds = Array.isArray(req.body?.detailSkipIds) ? req.body.detailSkipIds : [];
+    const detailSkipIds = new Set<string>(
+      rawDetailSkipIds.filter((x: unknown): x is string => typeof x === 'string').slice(0, 60)
+    );
 
     if (!rawInput && !hintName) {
       res.status(400).json({ error: 'Provide a Weibo profile URL, numeric UID, or actor name.' });
@@ -2362,9 +2400,12 @@ async function startServer() {
 
     // Step 2: Fetch real profile + image wall + post captions directly from Weibo using anonymous visitor cookie
     if (resolvedUid) {
-      const directResult = await tryDirectWeiboVisitorFetch(resolvedUid, knownPostIds);
+      const keepUserEnglishLabel = Boolean(hintName && !HAS_CJK_REGEX.test(hintName));
+      const directResult = await tryDirectWeiboVisitorFetch(resolvedUid, knownPostIds, {
+        detailSkipIds,
+        skipTranslate: keepUserEnglishLabel,
+      });
       if (directResult) {
-        const keepUserEnglishLabel = Boolean(hintName && !HAS_CJK_REGEX.test(hintName));
         const resolvedDisplayName = keepUserEnglishLabel ? hintName : directResult.profile.name;
         res.json({
           profile: {

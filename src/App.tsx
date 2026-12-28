@@ -97,6 +97,7 @@ function CDramaMediaLensApp() {
 
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
   const [checkingAll, setCheckingAll] = useState(false);
+  const [checkProgress, setCheckProgress] = useState<{ done: number; total: number } | null>(null);
   const [lastGlobalCheck, setLastGlobalCheck] = useState(initialCache?.lastGlobalCheck || '');
   const [toast, setToast] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ post: WeiboPost; index: number } | null>(null);
@@ -354,6 +355,15 @@ function CDramaMediaLensApp() {
     async (actor: TrackedActor, isInitialAdd = false): Promise<number> => {
       setCheckingIds((prev) => new Set(prev).add(actor.id));
       try {
+        const existingActorPosts = isInitialAdd ? [] : postsByActorRef.current[actor.id] || [];
+        const existingByPostId = new Map(existingActorPosts.map((p) => [p.postId, p]));
+        const detailSkipIds = isInitialAdd
+          ? []
+          : existingActorPosts
+              .filter((p) => p.text && !p.text.startsWith('Public Weibo photo set ('))
+              .map((p) => p.postId)
+              .slice(0, 60);
+
         const res = await fetch('/api/weibo/check', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -362,6 +372,7 @@ function CDramaMediaLensApp() {
             name: hasChineseText(actor.name) ? '' : actor.name,
             chineseName: actor.chineseName,
             knownPostIds: isInitialAdd ? [] : actor.knownPostIds,
+            detailSkipIds,
           }),
         });
         const data = (await res.json()) as CheckActorResponse & { error?: string };
@@ -372,13 +383,28 @@ function CDramaMediaLensApp() {
 
         const checkedAt = data.checkedAt || new Date().toISOString();
         const priorKnown = new Set(isInitialAdd ? [] : actor.knownPostIds);
+        const resolvedActorName = data.profile.name || actor.name;
 
         const normalizedPosts: WeiboPost[] = (data.posts || []).map((p) => {
           const isNew = priorKnown.size > 0 ? !priorKnown.has(p.postId) : true;
+          const cachedPost = existingByPostId.get(p.postId);
+          const isPlaceholder =
+            !p.text || p.text.startsWith('Public Weibo photo set (');
+          const keepCachedDetails =
+            Boolean(cachedPost) &&
+            isPlaceholder &&
+            Boolean(cachedPost?.text && !cachedPost.text.startsWith('Public Weibo photo set ('));
+
           return {
             ...p,
+            text: keepCachedDetails ? cachedPost!.text : p.text,
+            postedAt: keepCachedDetails ? cachedPost!.postedAt || p.postedAt : p.postedAt,
+            postUrl:
+              keepCachedDetails && cachedPost!.postUrl && !cachedPost!.postUrl.includes('tabtype=album')
+                ? cachedPost!.postUrl
+                : p.postUrl,
             actorId: actor.id,
-            actorName: data.profile.name || actor.name,
+            actorName: resolvedActorName,
             isNew,
           };
         });
@@ -391,10 +417,7 @@ function CDramaMediaLensApp() {
           new Set([...normalizedPosts.map((p) => p.postId), ...actor.knownPostIds])
         ).slice(0, MAX_KNOWN_POST_IDS_PER_ACTOR);
 
-        const mergedPosts = mergeAndPrunePosts(
-          normalizedPosts,
-          isInitialAdd ? [] : postsByActorRef.current[actor.id] || []
-        );
+        const mergedPosts = mergeAndPrunePosts(normalizedPosts, existingActorPosts);
 
         const newPhotoCountAdded = freshPosts.reduce(
           (sum, p) => sum + Math.max(p.photos.length, p.photoCount > 0 ? p.photoCount : 1),
@@ -430,9 +453,12 @@ function CDramaMediaLensApp() {
         }));
         setLastGlobalCheck(checkedAt);
 
+        const bgWrites: Promise<unknown>[] = [];
         if (user) {
-          await saveActorDoc(user.uid, updatedActor, isInitialAdd);
-          await saveActorPosts(user.uid, actor.id, mergedPosts);
+          bgWrites.push(
+            saveActorDoc(user.uid, updatedActor, isInitialAdd),
+            saveActorPosts(user.uid, actor.id, mergedPosts)
+          );
         }
 
         // Create alerts for newly detected posts (when actor alerts are on)
@@ -457,7 +483,7 @@ function CDramaMediaLensApp() {
             };
             createdAlerts.push(alertObj);
             if (user) {
-              await saveAlertDoc(user.uid, alertObj);
+              bgWrites.push(saveAlertDoc(user.uid, alertObj));
             }
           }
 
@@ -471,9 +497,15 @@ function CDramaMediaLensApp() {
               );
             }
           }
+          if (bgWrites.length > 0) {
+            void Promise.allSettled(bgWrites);
+          }
           return createdAlerts.length;
         }
 
+        if (bgWrites.length > 0) {
+          void Promise.allSettled(bgWrites);
+        }
         return isInitialAdd ? normalizedPosts.length : 0;
       } catch {
         showToast(`Check failed for ${actor.name}.`);
@@ -585,11 +617,25 @@ function CDramaMediaLensApp() {
     if (checkingAllRef.current) return;
     checkingAllRef.current = true;
     setCheckingAll(true);
+    const snapshot = [...actors];
+    setCheckProgress({ done: 0, total: snapshot.length });
     let totalNewAlerts = 0;
+    let completed = 0;
+    let nextIndex = 0;
+    const concurrency = Math.min(4, snapshot.length);
+
     try {
-      for (const actor of actors) {
-        totalNewAlerts += await checkSingleActor(actor, false);
-      }
+      const worker = async () => {
+        while (nextIndex < snapshot.length) {
+          const idx = nextIndex++;
+          const actor = snapshot[idx];
+          totalNewAlerts += await checkSingleActor(actor, false);
+          completed += 1;
+          setCheckProgress({ done: completed, total: snapshot.length });
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
       showToast(
         totalNewAlerts > 0
           ? `Found ${totalNewAlerts} new photo update${totalNewAlerts === 1 ? '' : 's'}!`
@@ -598,6 +644,7 @@ function CDramaMediaLensApp() {
     } finally {
       checkingAllRef.current = false;
       setCheckingAll(false);
+      setCheckProgress(null);
     }
   }, [actors, checkSingleActor, showToast]);
 
@@ -941,7 +988,11 @@ function CDramaMediaLensApp() {
             className="px-3.5 md:px-4 py-2 text-xs font-medium bg-[#F4F4F5] hover:bg-white text-[#111113] rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingAll ? 'animate-spin' : ''}`} />
-            {checkingAll ? 'Checking...' : 'Check All'}
+            {checkingAll
+              ? checkProgress && checkProgress.total > 1
+                ? `Checking ${checkProgress.done}/${checkProgress.total}...`
+                : 'Checking...'
+              : 'Check All'}
           </button>
         </div>
 
