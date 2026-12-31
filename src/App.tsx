@@ -943,7 +943,7 @@ function CDramaMediaLensApp() {
   return (
     <div className="min-h-screen bg-[#111113] text-[#F4F4F5] flex flex-col">
       {/* Top Bar Contract: 3-zone row on desktop; compact stacked nav row on mobile */}
-      <header className="sticky top-0 z-30 bg-[#111113]/95 backdrop-blur-sm border-b border-[#2C2C33] pt-[env(safe-area-inset-top)]">
+      <header className="sticky top-0 z-30 bg-[#111113] border-b border-[#2C2C33] pt-[env(safe-area-inset-top)]">
         <div className="max-w-[1200px] mx-auto px-4 md:px-8 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-8">
           {/* Zone 1: Brand wordmark only */}
           <button
