@@ -1172,13 +1172,36 @@ function CDramaMediaLensApp() {
       {/* Top Bar Contract: 3-zone row on desktop; compact stacked nav row on mobile */}
       <header className="sticky top-0 z-30 bg-[#111113] border-b border-[#2C2C33] pt-[env(safe-area-inset-top)]">
         <div className="max-w-[1200px] mx-auto px-4 md:px-8 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-8">
-          {/* Zone 1: Brand wordmark only */}
+          {/* Zone 1: Brand mark & wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('feed')}
-            className="font-display text-lg md:text-xl font-semibold tracking-tight text-[#F4F4F5] whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-lg md:text-xl font-semibold tracking-tight text-[#F4F4F5] flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer group"
           >
-            Arium
+            <svg
+              viewBox="88 88 336 336"
+              aria-hidden="true"
+              className="w-6 h-6 md:w-[26px] md:h-[26px] shrink-0 transition-transform duration-200 group-hover:scale-105"
+            >
+              <polygon points="256,153 334,256 256,359 178,256" fill="#9333EA" />
+              <polygon points="256,153 178,256 256,256" fill="#C084FC" fillOpacity="0.45" />
+              <polygon points="256,256 334,256 256,359" fill="#581C87" fillOpacity="0.45" />
+              <polygon
+                points="222,108 334,256 222,404 110,256"
+                fill="none"
+                stroke="#F4F4F5"
+                strokeWidth="22"
+                strokeLinejoin="round"
+              />
+              <polygon
+                points="290,108 402,256 290,404 178,256"
+                fill="none"
+                stroke="#F4F4F5"
+                strokeWidth="22"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>Arium</span>
           </button>
 
           {/* Zone 2: Desktop inline nav links */}
