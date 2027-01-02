@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -53,6 +53,14 @@ export function TrackedView({
   const [draftLabel, setDraftLabel] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
   const [translatingId, setTranslatingId] = useState<string | null>(null);
+
+  const sortedActors = useMemo(
+    () =>
+      [...actors].sort((a, b) =>
+        (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' })
+      ),
+    [actors]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,7 +139,7 @@ export function TrackedView({
             maxLength={120}
             placeholder="e.g. Luo Yunxi Studio"
             autoFocus
-            className="w-full px-3 py-1.5 text-sm bg-[#111113] text-[#F4F4F5] placeholder-[#71717A] border border-[#3F3F46] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]/30 focus:border-[#DC2626]"
+            className="w-full px-3 py-1.5 text-sm bg-[#111113] text-[#F4F4F5] placeholder-[#71717A] border border-[#3F3F46] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#9333EA]/30 focus:border-[#9333EA]"
           />
           {hasChineseText(sourceHandle) && (
             <p className="text-[11px] text-[#8E8E98] truncate">
@@ -191,7 +199,7 @@ export function TrackedView({
             value={inputUrl}
             onChange={(e) => setInputUrl(e.target.value)}
             placeholder="Paste weibo.com/u/... URL, UID, or actor name"
-            className="flex-1 min-w-0 px-3.5 py-2.5 text-sm bg-[#1A1A1E] text-[#F4F4F5] placeholder-[#71717A] border border-[#2C2C33] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]/30 focus:border-[#DC2626]"
+            className="flex-1 min-w-0 px-3.5 py-2.5 text-sm bg-[#1A1A1E] text-[#F4F4F5] placeholder-[#71717A] border border-[#2C2C33] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#9333EA]/30 focus:border-[#9333EA]"
           />
           <button
             type="submit"
@@ -244,14 +252,14 @@ export function TrackedView({
           <button
             type="button"
             onClick={onGoToDiscover}
-            className="px-4 py-2 text-sm font-medium bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-lg transition-colors cursor-pointer"
+            className="px-4 py-2 text-sm font-medium bg-[#9333EA] hover:bg-[#7E22CE] text-white rounded-lg transition-colors cursor-pointer"
           >
             Discover actors
           </button>
         </div>
       ) : viewMode === 'grid' ? (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {actors.map((actor) => {
+          {sortedActors.map((actor) => {
             const isChecking = checkingIds.has(actor.id);
             const isEditing = editingId === actor.id;
             const needsEnglishLabel = hasChineseText(actor.name);
@@ -293,7 +301,7 @@ export function TrackedView({
                           type="button"
                           onClick={() => void handleTranslate(actor)}
                           disabled={translatingId === actor.id}
-                          className="mt-2 text-[11px] font-medium text-[#EF4444] hover:text-[#F87171] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                          className="mt-2 text-[11px] font-medium text-[#C084FC] hover:text-[#D8B4FE] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                         >
                           <Languages className="w-3 h-3" />
                           {translatingId === actor.id ? 'Translating...' : 'Translate / add English tag'}
@@ -325,7 +333,7 @@ export function TrackedView({
                     {actor.newPhotoCount > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-[#EF4444] font-medium">
+                        <span className="text-[#C084FC] font-medium">
                           {actor.newPhotoCount} new
                         </span>
                       </>
@@ -410,7 +418,7 @@ export function TrackedView({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#222228] text-sm">
-              {actors.map((actor) => {
+              {sortedActors.map((actor) => {
                 const isChecking = checkingIds.has(actor.id);
                 const isEditing = editingId === actor.id;
                 const needsEnglishLabel = hasChineseText(actor.name);
@@ -430,7 +438,7 @@ export function TrackedView({
                               type="button"
                               onClick={() => void handleTranslate(actor)}
                               disabled={translatingId === actor.id}
-                              className="text-[11px] font-medium text-[#EF4444] hover:text-[#F87171] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              className="text-[11px] font-medium text-[#C084FC] hover:text-[#D8B4FE] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                             >
                               <Languages className="w-3 h-3" />
                               {translatingId === actor.id ? 'Translating...' : 'Translate'}
@@ -454,7 +462,7 @@ export function TrackedView({
                     </td>
                     <td className="py-3 px-4 text-xs font-mono-tabular text-right">
                       {actor.newPhotoCount > 0 ? (
-                        <span className="text-[#EF4444] font-medium">{actor.newPhotoCount}</span>
+                        <span className="text-[#C084FC] font-medium">{actor.newPhotoCount}</span>
                       ) : (
                         <span className="text-[#71717A]">0</span>
                       )}

@@ -247,42 +247,52 @@ export async function loadPostsForActor(uid: string, actorId: string): Promise<W
   }
 }
 
-export async function saveActorPosts(uid: string, actorId: string, posts: WeiboPost[]): Promise<void> {
+export async function saveActorPosts(
+  uid: string,
+  actorId: string,
+  posts: WeiboPost[],
+  isInitialAdd = false
+): Promise<void> {
   const safeActorId = toSafeFirestoreId(actorId);
   const limited = posts.slice(0, 10);
-  for (const post of limited) {
-    const safePostId = toSafeFirestoreId(post.postId, 'post');
-    const path = `users/${uid}/actors/${safeActorId}/posts/${safePostId}`;
-    const ref = doc(db, 'users', uid, 'actors', safeActorId, 'posts', safePostId);
-    try {
-      const existingSnap = await getDoc(ref);
-      const photos = post.photos.slice(0, 18).map((p) => {
-        const entry: Record<string, unknown> = {
-          id: clampStr(p.id, 100),
-          thumbUrl: clampStr(p.thumbUrl, 600),
-          largeUrl: clampStr(p.largeUrl, 600),
+  await Promise.all(
+    limited.map(async (post) => {
+      const safePostId = toSafeFirestoreId(post.postId, 'post');
+      const path = `users/${uid}/actors/${safeActorId}/posts/${safePostId}`;
+      const ref = doc(db, 'users', uid, 'actors', safeActorId, 'posts', safePostId);
+      try {
+        const photos = post.photos.slice(0, 18).map((p) => {
+          const entry: Record<string, unknown> = {
+            id: clampStr(p.id, 100),
+            thumbUrl: clampStr(p.thumbUrl, 600),
+            largeUrl: clampStr(p.largeUrl, 600),
+          };
+          if (typeof p.width === 'number' && Number.isFinite(p.width)) entry.width = p.width;
+          if (typeof p.height === 'number' && Number.isFinite(p.height)) entry.height = p.height;
+          return entry;
+        });
+
+        const payload = {
+          actorName: clampStr(post.actorName || 'Actor', 120),
+          postUrl: clampStr(post.postUrl, 500),
+          text: clampStr(post.text, 1000),
+          postedAt: clampStr(post.postedAt, 80),
+          sourceMode: post.sourceMode,
+          isNew: Boolean(post.isNew),
+          photos,
+          photoCount: Math.max(0, Math.min(18, Math.floor(post.photoCount || photos.length))),
+          citationTitle: clampStr(post.citationTitle, 200),
+          updatedAt: serverTimestamp(),
         };
-        if (typeof p.width === 'number' && Number.isFinite(p.width)) entry.width = p.width;
-        if (typeof p.height === 'number' && Number.isFinite(p.height)) entry.height = p.height;
-        return entry;
-      });
 
-      const payload = {
-        actorName: clampStr(post.actorName || 'Actor', 120),
-        postUrl: clampStr(post.postUrl, 500),
-        text: clampStr(post.text, 1000),
-        postedAt: clampStr(post.postedAt, 80),
-        sourceMode: post.sourceMode,
-        isNew: Boolean(post.isNew),
-        photos,
-        photoCount: Math.max(0, Math.min(18, Math.floor(post.photoCount || photos.length))),
-        citationTitle: clampStr(post.citationTitle, 200),
-        updatedAt: serverTimestamp(),
-      };
+        if (!isInitialAdd) {
+          const existingSnap = await getDoc(ref);
+          if (existingSnap.exists()) {
+            await updateDoc(ref, payload);
+            return;
+          }
+        }
 
-      if (existingSnap.exists()) {
-        await updateDoc(ref, payload);
-      } else {
         await setDoc(ref, {
           ...payload,
           ownerId: uid,
@@ -290,11 +300,11 @@ export async function saveActorPosts(uid: string, actorId: string, posts: WeiboP
           postId: clampStr(post.postId, 120),
           createdAt: serverTimestamp(),
         });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
       }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, path);
-    }
-  }
+    })
+  );
 }
 
 export async function loadAlerts(uid: string): Promise<PhotoAlert[]> {

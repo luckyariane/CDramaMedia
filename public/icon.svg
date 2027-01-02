@@ -1,7 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <rect width="512" height="512" rx="112" fill="#18181B" />
-  <circle cx="256" cy="256" r="144" fill="none" stroke="#FAFAF9" stroke-width="26" />
-  <circle cx="256" cy="256" r="78" fill="none" stroke="#C81E1E" stroke-width="26" />
-  <circle cx="256" cy="256" r="24" fill="#FAFAF9" />
-  <circle cx="348" cy="164" r="16" fill="#C81E1E" />
+  <!-- Purple faceted prism formed by the overlapping diamonds -->
+  <polygon points="256,153 334,256 256,359 178,256" fill="#9333EA" />
+  <polygon points="256,153 178,256 256,256" fill="#C084FC" fill-opacity="0.45" />
+  <polygon points="256,256 334,256 256,359" fill="#581C87" fill-opacity="0.45" />
+  <!-- Overlapping crisp white diamond frames -->
+  <polygon
+    points="222,108 334,256 222,404 110,256"
+    fill="none"
+    stroke="#FAFAF9"
+    stroke-width="20"
+    stroke-linejoin="round"
+  />
+  <polygon
+    points="290,108 402,256 290,404 178,256"
+    fill="none"
+    stroke="#FAFAF9"
+    stroke-width="20"
+    stroke-linejoin="round"
+  />
 </svg>

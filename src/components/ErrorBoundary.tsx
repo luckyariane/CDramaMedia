@@ -23,7 +23,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('CDrama Media Lens boundary caught error:', error, info);
+    console.error('Arium boundary caught error:', error, info);
   }
 
   render() {

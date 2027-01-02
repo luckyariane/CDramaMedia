@@ -21,8 +21,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'CDrama Media Lens',
-          short_name: 'CDrama Lens',
+          name: 'Arium',
+          short_name: 'Arium',
           description:
             'Track public Weibo actor pages, get new photo alerts, and save or share photos directly.',
           theme_color: '#111113',

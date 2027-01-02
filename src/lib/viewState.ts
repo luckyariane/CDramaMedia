@@ -1,5 +1,5 @@
 export type NavTab = 'feed' | 'tracked' | 'discover' | 'alerts';
-export type FeedFilterMode = 'all' | 'new' | 'photos';
+export type FeedFilterMode = 'all' | 'new';
 
 export interface SavedLightboxRef {
   actorId: string;
@@ -41,9 +41,7 @@ export function readSavedUIState(): SavedUIState {
         : 'feed';
 
     const validFilter: FeedFilterMode =
-      parsed.feedFilter === 'all' ||
-      parsed.feedFilter === 'new' ||
-      parsed.feedFilter === 'photos'
+      parsed.feedFilter === 'all' || parsed.feedFilter === 'new'
         ? parsed.feedFilter
         : 'all';
 

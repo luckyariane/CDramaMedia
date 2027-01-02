@@ -310,7 +310,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onIndexChange, onTo
             type="button"
             onClick={() => void handleSaveCurrent()}
             disabled={saving || !activePhoto}
-            className="min-h-[40px] px-3.5 py-2 text-xs font-medium bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="min-h-[40px] px-3.5 py-2 text-xs font-medium bg-[#9333EA] hover:bg-[#7E22CE] text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
             {saving ? 'Saving...' : 'Save Photo'}
@@ -420,7 +420,7 @@ export function PhotoLightbox({ post, initialIndex, onClose, onIndexChange, onTo
                 type="button"
                 onClick={() => setIndex(idx)}
                 className={`w-12 h-12 rounded-md overflow-hidden shrink-0 transition-opacity cursor-pointer ${
-                  idx === index ? 'ring-2 ring-[#DC2626] opacity-100' : 'opacity-50 hover:opacity-85'
+                  idx === index ? 'ring-2 ring-[#9333EA] opacity-100' : 'opacity-50 hover:opacity-85'
                 }`}
               >
                 <img

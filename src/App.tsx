@@ -50,6 +50,7 @@ import {
 import {
   clearFeedCache,
   MAX_CACHED_ALERTS,
+  MAX_CACHED_POSTS_PER_ACTOR,
   MAX_KNOWN_POST_IDS_PER_ACTOR,
   mergeAndPrunePosts,
   pruneAlertsList,
@@ -111,6 +112,8 @@ function CDramaMediaLensApp() {
   const activeOwnerIdRef = useRef<string>(initialCache?.ownerId || 'local');
   const postsByActorRef = useRef<Record<string, WeiboPost[]>>(postsByActor);
   postsByActorRef.current = postsByActor;
+  const alertsRef = useRef<PhotoAlert[]>(alerts);
+  alertsRef.current = alerts;
   const restoredLightboxRef = useRef(false);
   const restoredScrollRef = useRef(false);
   const lastViewedPostDomIdRef = useRef<string | null>(null);
@@ -245,8 +248,33 @@ function CDramaMediaLensApp() {
         ]);
         if (activeOwnerIdRef.current !== nextUser.uid) return;
 
+        const unreadActorIds = new Set(
+          loadedAlerts.filter((a) => !a.read).map((a) => a.actorId)
+        );
+        const unreadPostKeys = new Set(
+          loadedAlerts.filter((a) => !a.read).map((a) => `${a.actorId}_${a.postId}`)
+        );
+        const prioritizedActors = [...loadedActors].sort((a, b) => {
+          const aPriority =
+            (a.newPhotoCount > 0 || unreadActorIds.has(a.id) ? 2 : 0) +
+            (switchedAccount || !postsByActorRef.current[a.id]?.length ? 1 : 0);
+          const bPriority =
+            (b.newPhotoCount > 0 || unreadActorIds.has(b.id) ? 2 : 0) +
+            (switchedAccount || !postsByActorRef.current[b.id]?.length ? 1 : 0);
+          if (aPriority !== bPriority) return bPriority - aPriority;
+          return (b.lastCheckedAt || '').localeCompare(a.lastCheckedAt || '');
+        });
+        const actorsToLoad = prioritizedActors.filter(
+          (actor, idx) =>
+            idx < 20 ||
+            unreadActorIds.has(actor.id) ||
+            actor.newPhotoCount > 0 ||
+            switchedAccount ||
+            !postsByActorRef.current[actor.id]?.length
+        );
+
         const postEntries = await Promise.all(
-          loadedActors.slice(0, 15).map(async (actor) => {
+          actorsToLoad.map(async (actor) => {
             const posts = await loadPostsForActor(nextUser.uid, actor.id);
             return [actor.id, posts] as const;
           })
@@ -256,15 +284,19 @@ function CDramaMediaLensApp() {
         const validActorIds = new Set(loadedActors.map((a) => a.id));
         const mapped: Record<string, WeiboPost[]> = {};
 
-        // Carry over cached posts for tracked actors beyond the initial 15 fetched
+        // Carry over cached posts for tracked actors not reloaded this sync
         for (const [cachedId, cachedList] of Object.entries(postsByActorRef.current)) {
           if (validActorIds.has(cachedId) && !switchedAccount) {
-            mapped[cachedId] = mergeAndPrunePosts(cachedList);
+            mapped[cachedId] = mergeAndPrunePosts(cachedList).map((p) =>
+              !p.isNew && unreadPostKeys.has(`${cachedId}_${p.postId}`) ? { ...p, isNew: true } : p
+            );
           }
         }
         for (const [id, list] of postEntries) {
           const prior = switchedAccount ? [] : postsByActorRef.current[id] || [];
-          mapped[id] = mergeAndPrunePosts(list, prior);
+          mapped[id] = mergeAndPrunePosts(list, prior).map((p) =>
+            !p.isNew && unreadPostKeys.has(`${id}_${p.postId}`) ? { ...p, isNew: true } : p
+          );
         }
 
         const prunedAlerts = pruneAlertsList(loadedAlerts, MAX_CACHED_ALERTS);
@@ -385,9 +417,20 @@ function CDramaMediaLensApp() {
         const priorKnown = new Set(isInitialAdd ? [] : actor.knownPostIds);
         const resolvedActorName = data.profile.name || actor.name;
 
+        const unreadForActor = new Set(
+          alertsRef.current
+            .filter((a) => !a.read && a.actorId === actor.id)
+            .map((a) => a.postId)
+        );
         const normalizedPosts: WeiboPost[] = (data.posts || []).map((p) => {
-          const isNew = priorKnown.size > 0 ? !priorKnown.has(p.postId) : true;
           const cachedPost = existingByPostId.get(p.postId);
+          const isNew = isInitialAdd
+            ? true
+            : unreadForActor.has(p.postId)
+            ? true
+            : priorKnown.has(p.postId)
+            ? Boolean(cachedPost?.isNew)
+            : true;
           const isPlaceholder =
             !p.text || p.text.startsWith('Public Weibo photo set (');
           const keepCachedDetails =
@@ -409,17 +452,39 @@ function CDramaMediaLensApp() {
           };
         });
 
-        const freshPosts = normalizedPosts.filter((p) =>
-          priorKnown.size > 0 ? !priorKnown.has(p.postId) : false
-        );
+        const freshPosts = isInitialAdd
+          ? normalizedPosts
+          : normalizedPosts.filter((p) => (priorKnown.size > 0 ? !priorKnown.has(p.postId) : true));
 
         const updatedKnownIds = Array.from(
           new Set([...normalizedPosts.map((p) => p.postId), ...actor.knownPostIds])
         ).slice(0, MAX_KNOWN_POST_IDS_PER_ACTOR);
 
-        const mergedPosts = mergeAndPrunePosts(normalizedPosts, existingActorPosts);
+        const mergedPostsPreliminary = mergeAndPrunePosts(normalizedPosts, existingActorPosts);
+        const mergedPostIds = new Set(mergedPostsPreliminary.map((p) => p.postId));
+        const alertLimit = isInitialAdd ? MAX_CACHED_POSTS_PER_ACTOR : 5;
+        const alertCandidates = actor.alertsEnabled
+          ? freshPosts.filter((fp) => mergedPostIds.has(fp.postId)).slice(0, alertLimit)
+          : [];
+        const alertCandidateIds = new Set(alertCandidates.map((p) => p.postId));
 
-        const newPhotoCountAdded = freshPosts.reduce(
+        // Ensure newly flagged posts have a 1:1 alert so clearing alerts never leaves stuck "New" posts.
+        const mergedPosts = mergedPostsPreliminary.map((p) => {
+          const wasKnown = priorKnown.has(p.postId);
+          if (isInitialAdd) {
+            return { ...p, isNew: alertCandidateIds.has(p.postId) };
+          }
+          if (unreadForActor.has(p.postId)) {
+            return p.isNew ? p : { ...p, isNew: true };
+          }
+          if (!wasKnown) {
+            const shouldBeNew = alertCandidateIds.has(p.postId);
+            return p.isNew === shouldBeNew ? p : { ...p, isNew: shouldBeNew };
+          }
+          return p;
+        });
+
+        const newPhotoCountAdded = alertCandidates.reduce(
           (sum, p) => sum + Math.max(p.photos.length, p.photoCount > 0 ? p.photoCount : 1),
           0
         );
@@ -438,7 +503,7 @@ function CDramaMediaLensApp() {
           lastPostId: mergedPosts[0]?.postId || actor.lastPostId,
           lastPostCreatedAt: mergedPosts[0]?.postedAt || actor.lastPostCreatedAt,
           newPhotoCount: isInitialAdd
-            ? 0
+            ? newPhotoCountAdded
             : actor.newPhotoCount + newPhotoCountAdded,
           knownPostIds: updatedKnownIds,
         };
@@ -455,16 +520,19 @@ function CDramaMediaLensApp() {
 
         const bgWrites: Promise<unknown>[] = [];
         if (user) {
-          bgWrites.push(
-            saveActorDoc(user.uid, updatedActor, isInitialAdd),
-            saveActorPosts(user.uid, actor.id, mergedPosts)
-          );
+          // Always persist parent actor doc BEFORE writing posts subcollection so
+          // Firestore rules (`parentActorExists`) never reject initial posts on race.
+          const persistActorAndPosts = (async () => {
+            await saveActorDoc(user.uid, updatedActor, isInitialAdd);
+            await saveActorPosts(user.uid, actor.id, mergedPosts, isInitialAdd);
+          })();
+          bgWrites.push(persistActorAndPosts);
         }
 
-        // Create alerts for newly detected posts (when actor alerts are on)
-        if (!isInitialAdd && actor.alertsEnabled && freshPosts.length > 0) {
+        // Create alerts for newly detected posts (1:1 with posts marked New)
+        if (alertCandidates.length > 0) {
           const createdAlerts: PhotoAlert[] = [];
-          for (const fp of freshPosts.slice(0, 5)) {
+          for (const fp of alertCandidates) {
             const alertObj: PhotoAlert = {
               id: toSafeFirestoreId(`al_${actor.id}_${fp.postId}`, `al_${Date.now()}`),
               ownerId: user?.uid || 'local',
@@ -489,24 +557,26 @@ function CDramaMediaLensApp() {
 
           if (createdAlerts.length > 0) {
             setAlerts((prev) => pruneAlertsList([...createdAlerts, ...prev], MAX_CACHED_ALERTS));
-            if (settings.soundAlerts) playAlertChime();
-            if (settings.browserAlerts) {
-              sendBrowserNotification(
-                `${updatedActor.name} posted new updates`,
-                createdAlerts[0].caption.slice(0, 120)
-              );
+            if (!isInitialAdd) {
+              if (settings.soundAlerts) playAlertChime();
+              if (settings.browserAlerts) {
+                sendBrowserNotification(
+                  `${updatedActor.name} posted new updates`,
+                  createdAlerts[0].caption.slice(0, 120)
+                );
+              }
             }
           }
           if (bgWrites.length > 0) {
             void Promise.allSettled(bgWrites);
           }
-          return createdAlerts.length;
+          return isInitialAdd ? alertCandidates.length : createdAlerts.length;
         }
 
         if (bgWrites.length > 0) {
           void Promise.allSettled(bgWrites);
         }
-        return isInitialAdd ? normalizedPosts.length : 0;
+        return 0;
       } catch {
         showToast(`Check failed for ${actor.name}.`);
         return 0;
@@ -714,14 +784,21 @@ function CDramaMediaLensApp() {
   };
 
   const handleRemoveActor = async (actor: TrackedActor) => {
+    const actorAlertIds = alerts.filter((a) => a.actorId === actor.id).map((a) => a.id);
     setActors((prev) => prev.filter((a) => a.id !== actor.id));
     setPostsByActor((prev) => {
       const next = { ...prev };
       delete next[actor.id];
       return next;
     });
+    if (actorAlertIds.length > 0) {
+      setAlerts((prev) => prev.filter((a) => a.actorId !== actor.id));
+    }
     if (user) {
-      await deleteActorDoc(user.uid, actor.id);
+      await Promise.allSettled([
+        deleteActorDoc(user.uid, actor.id),
+        ...actorAlertIds.map((id) => deleteAlertDoc(user.uid, id)),
+      ]);
     }
     showToast(`Removed ${actor.name} from watchlist.`);
   };
@@ -812,8 +889,56 @@ function CDramaMediaLensApp() {
     }
   };
 
+  const setPostsNewFlag = useCallback(
+    (targets: Array<{ actorId: string; postId: string }>, isNew: boolean) => {
+      if (targets.length === 0) return;
+      const byActor = new Map<string, Set<string>>();
+      for (const t of targets) {
+        if (!t.actorId || !t.postId) continue;
+        let set = byActor.get(t.actorId);
+        if (!set) {
+          set = new Set();
+          byActor.set(t.actorId, set);
+        }
+        set.add(t.postId);
+      }
+      if (byActor.size === 0) return;
+
+      const updatedForFirestore: Array<{ actorId: string; posts: WeiboPost[] }> = [];
+      setPostsByActor((prev) => {
+        const next = { ...prev };
+        for (const [actorId, postIds] of byActor.entries()) {
+          const list = prev[actorId];
+          if (!list) continue;
+          let changed = false;
+          const updated = list.map((p) => {
+            if (!postIds.has(p.postId) || p.isNew === isNew) return p;
+            changed = true;
+            return { ...p, isNew };
+          });
+          if (changed) {
+            next[actorId] = updated;
+            updatedForFirestore.push({ actorId, posts: updated });
+          }
+        }
+        return next;
+      });
+
+      if (user && updatedForFirestore.length > 0) {
+        void Promise.allSettled(
+          updatedForFirestore.map(({ actorId, posts }) => saveActorPosts(user.uid, actorId, posts))
+        );
+      }
+    },
+    [user]
+  );
+
   const handleMarkAlertRead = async (alertId: string, read: boolean) => {
+    const target = alerts.find((a) => a.id === alertId);
     setAlerts((prev) => prev.map((a) => (a.id === alertId ? { ...a, read } : a)));
+    if (target) {
+      setPostsNewFlag([{ actorId: target.actorId, postId: target.postId }], !read);
+    }
     if (user) {
       await markAlertReadDoc(user.uid, alertId, read);
     }
@@ -823,6 +948,13 @@ function CDramaMediaLensApp() {
     const unread = alerts.filter((a) => !a.read);
     setAlerts((prev) => prev.map((a) => ({ ...a, read: true })));
     setActors((prev) => prev.map((a) => ({ ...a, newPhotoCount: 0 })));
+    const allNewTargets: Array<{ actorId: string; postId: string }> = [];
+    for (const [actorId, list] of Object.entries(postsByActorRef.current)) {
+      for (const p of list) {
+        if (p.isNew) allNewTargets.push({ actorId, postId: p.postId });
+      }
+    }
+    setPostsNewFlag(allNewTargets, false);
     if (user) {
       await Promise.all([
         ...unread.map((a) => markAlertReadDoc(user.uid, a.id, true)),
@@ -833,9 +965,102 @@ function CDramaMediaLensApp() {
   };
 
   const handleDeleteAlert = async (alertId: string) => {
+    const target = alerts.find((a) => a.id === alertId);
     setAlerts((prev) => prev.filter((a) => a.id !== alertId));
+    if (target) {
+      setPostsNewFlag([{ actorId: target.actorId, postId: target.postId }], false);
+    }
     if (user) {
       await deleteAlertDoc(user.uid, alertId);
+    }
+  };
+
+  const handleClearAllNew = useCallback(() => {
+    const allNewTargets: Array<{ actorId: string; postId: string }> = [];
+    for (const [actorId, list] of Object.entries(postsByActorRef.current)) {
+      for (const p of list) {
+        if (p.isNew) allNewTargets.push({ actorId, postId: p.postId });
+      }
+    }
+    if (allNewTargets.length > 0) {
+      setPostsNewFlag(allNewTargets, false);
+    }
+    const actorsWithCount = actorsRef.current.filter((a) => a.newPhotoCount > 0);
+    if (actorsWithCount.length > 0) {
+      setActors((prev) => prev.map((a) => ({ ...a, newPhotoCount: 0 })));
+      if (user) {
+        void Promise.allSettled(
+          actorsWithCount.map((a) => clearActorNewCount(user.uid, a.id))
+        );
+      }
+    }
+  }, [setPostsNewFlag, user]);
+
+  const handleDeleteAlerts = async (alertIds: string[]) => {
+    if (alertIds.length === 0) return;
+    const idSet = new Set(alertIds);
+    const removed = alerts.filter((a) => idSet.has(a.id));
+    const remaining = alerts.filter((a) => !idSet.has(a.id));
+    const clearedActorsWithUnread = new Set(
+      removed.filter((a) => !a.read).map((a) => a.actorId)
+    );
+    const stillUnreadActorIds = new Set(
+      remaining.filter((a) => !a.read).map((a) => a.actorId)
+    );
+    const actorsToZero = Array.from(clearedActorsWithUnread).filter(
+      (actorId) => !stillUnreadActorIds.has(actorId)
+    );
+
+    const targetsToClear: Array<{ actorId: string; postId: string }> = removed.map((a) => ({
+      actorId: a.actorId,
+      postId: a.postId,
+    }));
+
+    // Also clear any leftover isNew posts on actors that now have zero unread alerts
+    // (or across all actors if all alerts were cleared).
+    if (remaining.length === 0) {
+      for (const [actorId, list] of Object.entries(postsByActorRef.current)) {
+        for (const p of list) {
+          if (p.isNew) targetsToClear.push({ actorId, postId: p.postId });
+        }
+      }
+    } else {
+      for (const actorId of actorsToZero) {
+        const list = postsByActorRef.current[actorId] || [];
+        for (const p of list) {
+          if (p.isNew) targetsToClear.push({ actorId, postId: p.postId });
+        }
+      }
+    }
+
+    setAlerts(remaining);
+    setPostsNewFlag(targetsToClear, false);
+    if (actorsToZero.length > 0 || remaining.length === 0) {
+      const zeroSet = new Set(actorsToZero);
+      setActors((prev) =>
+        prev.map((a) =>
+          remaining.length === 0 || zeroSet.has(a.id) ? { ...a, newPhotoCount: 0 } : a
+        )
+      );
+    }
+
+    if (user) {
+      void Promise.allSettled([
+        ...alertIds.map((id) => deleteAlertDoc(user.uid, id)),
+        ...actorsToZero.map((actorId) => clearActorNewCount(user.uid, actorId)),
+      ]);
+    }
+  };
+
+  const handleRestoreAlerts = async (restored: PhotoAlert[]) => {
+    if (restored.length === 0) return;
+    setAlerts((prev) => pruneAlertsList([...restored, ...prev], MAX_CACHED_ALERTS));
+    setPostsNewFlag(
+      restored.filter((a) => !a.read).map((a) => ({ actorId: a.actorId, postId: a.postId })),
+      true
+    );
+    if (user) {
+      void Promise.allSettled(restored.map((alert) => saveAlertDoc(user.uid, alert)));
     }
   };
 
@@ -854,15 +1079,17 @@ function CDramaMediaLensApp() {
 
   const displayAlerts = useMemo(() => {
     const actorMap = new Map(actors.map((a) => [a.id, a.name]));
-    return alerts.map((al) => {
-      const liveName = actorMap.get(al.actorId);
-      return liveName && liveName !== al.actorName ? { ...al, actorName: liveName } : al;
-    });
+    return alerts
+      .filter((al) => actorMap.has(al.actorId))
+      .map((al) => {
+        const liveName = actorMap.get(al.actorId);
+        return liveName && liveName !== al.actorName ? { ...al, actorName: liveName } : al;
+      });
   }, [actors, alerts]);
 
   const unreadCount = useMemo(
-    () => alerts.filter((a) => !a.read).length,
-    [alerts]
+    () => displayAlerts.filter((a) => !a.read).length,
+    [displayAlerts]
   );
 
   // Restore exact open photo viewer & scroll position as soon as cached or synced data is ready
@@ -951,7 +1178,7 @@ function CDramaMediaLensApp() {
             onClick={() => setActiveTab('feed')}
             className="font-display text-lg md:text-xl font-semibold tracking-tight text-[#F4F4F5] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            CDrama Media Lens
+            Arium
           </button>
 
           {/* Zone 2: Desktop inline nav links */}
@@ -970,7 +1197,7 @@ function CDramaMediaLensApp() {
                   onClick={() => setActiveTab(item.id)}
                   className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
                     active
-                      ? 'text-[#F4F4F5] border-[#DC2626]'
+                      ? 'text-[#F4F4F5] border-[#9333EA]'
                       : 'text-[#A1A1AA] border-transparent hover:text-[#F4F4F5]'
                   }`}
                 >
@@ -1015,7 +1242,7 @@ function CDramaMediaLensApp() {
                 onClick={() => setActiveTab(item.id)}
                 className={`h-11 text-[13px] font-medium transition-colors whitespace-nowrap flex items-center justify-center border-b-2 cursor-pointer ${
                   active
-                    ? 'text-[#F4F4F5] border-[#DC2626]'
+                    ? 'text-[#F4F4F5] border-[#9333EA]'
                     : 'text-[#A1A1AA] border-transparent hover:text-[#F4F4F5]'
                 }`}
               >
@@ -1060,7 +1287,7 @@ function CDramaMediaLensApp() {
                 <button
                   type="button"
                   onClick={handleSignIn}
-                  className="font-medium text-[#F4F4F5] hover:text-[#EF4444] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  className="font-medium text-[#F4F4F5] hover:text-[#C084FC] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Cloud className="w-3.5 h-3.5" />
                   Sign in with Google
@@ -1088,6 +1315,10 @@ function CDramaMediaLensApp() {
             onOpenLightbox={handleOpenLightbox}
             onGoToDiscover={() => setActiveTab('discover')}
             onCheckAll={() => void handleCheckAll()}
+            onClearAlerts={(ids) => void handleDeleteAlerts(ids)}
+            onClearNewPost={(actorId, postId) => setPostsNewFlag([{ actorId, postId }], false)}
+            onClearAllNew={handleClearAllNew}
+            onRestoreAlerts={(restored) => void handleRestoreAlerts(restored)}
             onToast={showToast}
           />
         )}
@@ -1124,6 +1355,8 @@ function CDramaMediaLensApp() {
             onMarkRead={(id, read) => void handleMarkAlertRead(id, read)}
             onMarkAllRead={() => void handleMarkAllRead()}
             onDeleteAlert={(id) => void handleDeleteAlert(id)}
+            onDeleteAlerts={(ids) => void handleDeleteAlerts(ids)}
+            onRestoreAlerts={(restored) => void handleRestoreAlerts(restored)}
             onToast={showToast}
           />
         )}
@@ -1132,7 +1365,7 @@ function CDramaMediaLensApp() {
       {/* Quiet Editorial Footer */}
       <footer className="border-t border-[#222228] py-6 px-5 md:px-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] mt-auto">
         <div className="max-w-[1200px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-[#8E8E98]">
-          <span>CDrama Media Lens — public Weibo photo monitoring without an account.</span>
+          <span>Arium — public Weibo photo monitoring without an account.</span>
           <span>Direct feed previews when accessible · public web search fallback</span>
         </div>
       </footer>

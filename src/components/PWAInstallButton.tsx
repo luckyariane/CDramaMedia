@@ -15,7 +15,7 @@ export function PWAInstallButton() {
       <button
         type="button"
         onClick={() => void install()}
-        className="font-medium text-[#F4F4F5] hover:text-[#EF4444] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+        className="font-medium text-[#F4F4F5] hover:text-[#C084FC] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
       >
         <Download className="w-3.5 h-3.5" />
         Install App
@@ -29,7 +29,7 @@ export function PWAInstallButton() {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="font-medium text-[#F4F4F5] hover:text-[#EF4444] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          className="font-medium text-[#F4F4F5] hover:text-[#C084FC] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
         >
           <Share className="w-3.5 h-3.5" />
           Add to Home Screen
@@ -57,7 +57,7 @@ export function PWAInstallButton() {
               <ol className="text-sm text-[#A1A1AA] space-y-2 leading-relaxed list-decimal list-inside">
                 <li>Tap the <strong className="text-[#F4F4F5]">Share</strong> button in Safari&apos;s toolbar.</li>
                 <li>Scroll down and tap <strong className="text-[#F4F4F5]">Add to Home Screen</strong>.</li>
-                <li>Open <strong className="text-[#F4F4F5]">CDrama Lens</strong> from your home screen for full-screen mode with no browser bar.</li>
+                <li>Open <strong className="text-[#F4F4F5]">Arium</strong> from your home screen for full-screen mode with no browser bar.</li>
               </ol>
               <button
                 type="button"

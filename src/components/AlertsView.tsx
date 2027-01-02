@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Bell, Check, CheckCheck, ExternalLink, Link2, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Bell, Check, CheckCheck, ExternalLink, Link2, RotateCcw, Trash2 } from 'lucide-react';
 import type { PhotoAlert, UserSettings } from '../types';
 import {
   copyTextToClipboard,
@@ -19,6 +19,8 @@ interface AlertsViewProps {
   onMarkRead: (alertId: string, read: boolean) => void;
   onMarkAllRead: () => void;
   onDeleteAlert: (alertId: string) => void;
+  onDeleteAlerts: (alertIds: string[]) => void;
+  onRestoreAlerts: (restored: PhotoAlert[]) => void;
   onToast: (msg: string) => void;
 }
 
@@ -31,12 +33,48 @@ export function AlertsView({
   onMarkRead,
   onMarkAllRead,
   onDeleteAlert,
+  onDeleteAlerts,
+  onRestoreAlerts,
   onToast,
 }: AlertsViewProps) {
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
+  const [undoBatch, setUndoBatch] = useState<{ items: PhotoAlert[]; label: string } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
 
   const unreadCount = alerts.filter((a) => !a.read).length;
+  const readCount = alerts.length - unreadCount;
   const visible = filter === 'unread' ? alerts.filter((a) => !a.read) : alerts;
+
+  const triggerClear = (targets: PhotoAlert[], label: string) => {
+    if (targets.length === 0) return;
+    if (undoTimerRef.current) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    setUndoBatch({ items: targets, label });
+    onDeleteAlerts(targets.map((a) => a.id));
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoBatch(null);
+    }, 8000);
+  };
+
+  const handleUndo = () => {
+    if (!undoBatch) return;
+    if (undoTimerRef.current) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    onRestoreAlerts(undoBatch.items);
+    onToast(`Restored ${undoBatch.items.length} alert${undoBatch.items.length === 1 ? '' : 's'}.`);
+    setUndoBatch(null);
+  };
 
   return (
     <div className="space-y-8">
@@ -152,17 +190,67 @@ export function AlertsView({
           </button>
         </div>
 
-        {unreadCount > 0 && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {unreadCount > 0 && (
+            <button
+              type="button"
+              onClick={onMarkAllRead}
+              className="text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <CheckCheck className="w-3.5 h-3.5" />
+              Mark all read
+            </button>
+          )}
+          {readCount > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                triggerClear(
+                  alerts.filter((a) => a.read),
+                  `Cleared ${readCount} read alert${readCount === 1 ? '' : 's'}.`
+                )
+              }
+              className="text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear read ({readCount})
+            </button>
+          )}
+          {alerts.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                triggerClear(
+                  alerts,
+                  `Cleared all ${alerts.length} alert${alerts.length === 1 ? '' : 's'}.`
+                )
+              }
+              className="text-xs font-medium text-[#C084FC] hover:text-[#D8B4FE] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear all
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Inline Undo Bar after Clearing Alerts */}
+      {undoBatch && (
+        <div
+          role="status"
+          className="bg-[#232328] border border-[#3F3F46] rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-[#F4F4F5]"
+        >
+          <span>{undoBatch.label}</span>
           <button
             type="button"
-            onClick={onMarkAllRead}
-            className="text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            onClick={handleUndo}
+            className="px-3 py-1.5 font-medium bg-[#F4F4F5] hover:bg-white text-[#111113] rounded-md flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <CheckCheck className="w-3.5 h-3.5" />
-            Mark all read
+            <RotateCcw className="w-3.5 h-3.5" />
+            Undo
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Alert Feed */}
       {visible.length === 0 ? (
@@ -207,7 +295,7 @@ export function AlertsView({
                       {!alert.read && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="font-medium text-[#EF4444]">New</span>
+                          <span className="font-medium text-[#C084FC]">New</span>
                         </>
                       )}
                       <span aria-hidden="true">·</span>
@@ -242,8 +330,11 @@ export function AlertsView({
                               : `Copied ${urls.length} direct photo links.`
                             : 'Could not copy links.'
                         );
+                        if (ok && !alert.read) {
+                          onMarkRead(alert.id, true);
+                        }
                       }}
-                      className="px-3 py-1.5 text-xs font-medium text-[#F4F4F5] bg-[#232328] hover:bg-[#2C2C33] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                      className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-[#F4F4F5] bg-[#232328] hover:bg-[#2C2C33] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <Link2 className="w-3.5 h-3.5" />
                       {alert.photoUrls.length > 1 ? `Copy (${alert.photoUrls.length})` : 'Copy Link'}
@@ -254,7 +345,10 @@ export function AlertsView({
                       href={alert.postUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-2 text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#232328] rounded-lg transition-colors"
+                      onClick={() => {
+                        if (!alert.read) onMarkRead(alert.id, true);
+                      }}
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#232328] rounded-lg transition-colors"
                       title="Open source post"
                     >
                       <ExternalLink className="w-4 h-4" />
@@ -263,15 +357,15 @@ export function AlertsView({
                   <button
                     type="button"
                     onClick={() => onMarkRead(alert.id, !alert.read)}
-                    className="p-2 text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#232328] rounded-lg transition-colors cursor-pointer"
+                    className="min-h-[38px] min-w-[38px] flex items-center justify-center text-[#A1A1AA] hover:text-[#F4F4F5] hover:bg-[#232328] rounded-lg transition-colors cursor-pointer"
                     title={alert.read ? 'Mark unread' : 'Mark read'}
                   >
                     <Check className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => onDeleteAlert(alert.id)}
-                    className="p-2 text-[#8E8E98] hover:text-[#EF4444] hover:bg-[#2A1618] rounded-lg transition-colors cursor-pointer"
+                    onClick={() => triggerClear([alert], `Dismissed ${alert.actorName} alert.`)}
+                    className="min-h-[38px] min-w-[38px] flex items-center justify-center text-[#8E8E98] hover:text-[#EF4444] hover:bg-[#2A1618] rounded-lg transition-colors cursor-pointer"
                     title="Dismiss alert"
                   >
                     <Trash2 className="w-4 h-4" />

@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Download, ExternalLink, Link2, Plus, RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Download, ExternalLink, Link2, Plus, RefreshCw, RotateCcw } from 'lucide-react';
 import type { PhotoAlert, TrackedActor, WeiboPost } from '../types';
 import {
   buildPhotoFilename,
@@ -12,20 +12,128 @@ import {
 
 const HERO_STUDIO_URL = '/src/assets/images/hero_editorial_studio_1798305249843.jpg';
 
+const STUDIO_EN_SUFFIX_RE =
+  /\s+(?:official\s+)?(?:studio|workshop|management|agency|team|office|workroom)\b.*$/i;
+const STUDIO_ZH_SUFFIX_RE = /(?:官方)?(?:工作室|工作站|官方微博|官微|官博|团队|后援会)$/;
+const HAS_CJK_RE = /[\u4e00-\u9fff]/;
+
+function isStudioLikeActor(actor: TrackedActor): boolean {
+  const en = (actor.name || '').trim();
+  const zh = (actor.chineseName || '').trim();
+  return STUDIO_EN_SUFFIX_RE.test(en) || STUDIO_ZH_SUFFIX_RE.test(zh) || STUDIO_ZH_SUFFIX_RE.test(en);
+}
+
+function getEnglishGroupKey(actor: TrackedActor): string {
+  const raw = (actor.name || '').trim();
+  if (!raw || HAS_CJK_RE.test(raw)) return '';
+  return raw
+    .replace(STUDIO_EN_SUFFIX_RE, '')
+    .replace(/\s+(?:official|weibo)$/i, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function getChineseGroupKey(actor: TrackedActor): string {
+  const raw = (actor.chineseName || actor.name || '').trim();
+  if (!raw || !HAS_CJK_RE.test(raw)) return '';
+  return raw.replace(STUDIO_ZH_SUFFIX_RE, '').replace(/\s+/g, '').trim();
+}
+
+interface ActorGroup {
+  primaryId: string;
+  label: string;
+  sortLabel: string;
+  actorIds: string[];
+  actors: TrackedActor[];
+}
+
+function buildSortedActorGroups(actors: TrackedActor[]): ActorGroup[] {
+  const parent = actors.map((_, idx) => idx);
+  const find = (i: number): number => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const firstByEn = new Map<string, number>();
+  const firstByZh = new Map<string, number>();
+
+  actors.forEach((actor, idx) => {
+    const enKey = getEnglishGroupKey(actor);
+    if (enKey) {
+      const prev = firstByEn.get(enKey);
+      if (prev !== undefined) union(prev, idx);
+      else firstByEn.set(enKey, idx);
+    }
+    const zhKey = getChineseGroupKey(actor);
+    if (zhKey) {
+      const prev = firstByZh.get(zhKey);
+      if (prev !== undefined) union(prev, idx);
+      else firstByZh.set(zhKey, idx);
+    }
+  });
+
+  const buckets = new Map<number, TrackedActor[]>();
+  actors.forEach((actor, idx) => {
+    const root = find(idx);
+    const list = buckets.get(root);
+    if (list) list.push(actor);
+    else buckets.set(root, [actor]);
+  });
+
+  const groups: ActorGroup[] = [];
+  for (const list of buckets.values()) {
+    // Prefer the main personal page (non-studio) as the primary record & display name
+    const sortedMembers = [...list].sort((a, b) => {
+      const aStudio = isStudioLikeActor(a) ? 1 : 0;
+      const bStudio = isStudioLikeActor(b) ? 1 : 0;
+      if (aStudio !== bStudio) return aStudio - bStudio;
+      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    });
+    const primary = sortedMembers[0];
+    const displayBase = primary.name;
+
+    groups.push({
+      primaryId: primary.id,
+      label: displayBase,
+      sortLabel: displayBase,
+      actorIds: sortedMembers.map((m) => m.id),
+      actors: sortedMembers,
+    });
+  }
+
+  return groups.sort((a, b) =>
+    a.sortLabel.localeCompare(b.sortLabel, undefined, { sensitivity: 'base' })
+  );
+}
+
 interface FeedViewProps {
   actors: TrackedActor[];
   posts: WeiboPost[];
   alerts: PhotoAlert[];
   lastGlobalCheck: string;
   checkingAll: boolean;
-  filterMode?: 'all' | 'new' | 'photos';
+  filterMode?: 'all' | 'new';
   selectedActorId?: string;
-  onFilterModeChange?: (mode: 'all' | 'new' | 'photos') => void;
+  onFilterModeChange?: (mode: 'all' | 'new') => void;
   onSelectedActorIdChange?: (actorId: string) => void;
   onAddByInput: (input: string) => Promise<void>;
   onOpenLightbox: (post: WeiboPost, photoIndex: number) => void;
   onGoToDiscover: () => void;
   onCheckAll: () => void;
+  onClearAlerts?: (alertIds: string[]) => void;
+  onClearNewPost?: (actorId: string, postId: string) => void;
+  onClearAllNew?: () => void;
+  onRestoreAlerts?: (restored: PhotoAlert[]) => void;
   onToast: (msg: string) => void;
 }
 
@@ -43,13 +151,27 @@ export function FeedView({
   onOpenLightbox,
   onGoToDiscover,
   onCheckAll,
+  onClearAlerts,
+  onClearNewPost,
+  onClearAllNew,
+  onRestoreAlerts,
   onToast,
 }: FeedViewProps) {
   const [urlInput, setUrlInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [internalFilterMode, setInternalFilterMode] = useState<'all' | 'new' | 'photos'>('all');
+  const [internalFilterMode, setInternalFilterMode] = useState<'all' | 'new'>('all');
   const [internalActorId, setInternalActorId] = useState<string>('all');
   const [failedImages, setFailedImages] = useState<Set<string>>(new Set());
+  const [undoBatch, setUndoBatch] = useState<{ items: PhotoAlert[]; label: string } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
 
   const filterMode = controlledFilterMode ?? internalFilterMode;
   const setFilterMode = onFilterModeChange ?? setInternalFilterMode;
@@ -60,19 +182,88 @@ export function FeedView({
     () => posts.reduce((acc, p) => acc + p.photos.length, 0),
     [posts]
   );
-  const unreadAlerts = useMemo(
-    () => alerts.filter((a) => !a.read).length,
+  const unreadAlertList = useMemo(
+    () => alerts.filter((a) => !a.read),
     [alerts]
   );
+  const unreadAlerts = unreadAlertList.length;
+
+  const unreadAlertsByPostKey = useMemo(() => {
+    const map = new Map<string, PhotoAlert[]>();
+    for (const alert of unreadAlertList) {
+      const key = `${alert.actorId}_${alert.postId}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.push(alert);
+      } else {
+        map.set(key, [alert]);
+      }
+    }
+    return map;
+  }, [unreadAlertList]);
+
+  const handleClearTargets = (targets: PhotoAlert[], label: string) => {
+    if (!onClearAlerts || targets.length === 0) return;
+    if (undoTimerRef.current) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    setUndoBatch({ items: targets, label });
+    onClearAlerts(targets.map((a) => a.id));
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoBatch(null);
+    }, 8000);
+  };
+
+  const handleUndoClear = () => {
+    if (!undoBatch || !onRestoreAlerts) return;
+    if (undoTimerRef.current) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    onRestoreAlerts(undoBatch.items);
+    onToast(`Restored ${undoBatch.items.length} alert${undoBatch.items.length === 1 ? '' : 's'}.`);
+    setUndoBatch(null);
+  };
+
+  const actorGroups = useMemo(() => buildSortedActorGroups(actors), [actors]);
+
+  const selectedGroup = useMemo(() => {
+    if (selectedActorId === 'all') return null;
+    return actorGroups.find((g) => g.actorIds.includes(selectedActorId)) || null;
+  }, [actorGroups, selectedActorId]);
+
+  const selectedActorIdSet = useMemo(() => {
+    if (!selectedGroup) {
+      return selectedActorId !== 'all' ? new Set([selectedActorId]) : null;
+    }
+    return new Set(selectedGroup.actorIds);
+  }, [selectedActorId, selectedGroup]);
+
+  const selectValue = selectedGroup ? selectedGroup.primaryId : selectedActorId;
 
   const filteredPosts = useMemo(() => {
     return posts.filter((p) => {
-      if (selectedActorId !== 'all' && p.actorId !== selectedActorId) return false;
-      if (filterMode === 'new' && !p.isNew) return false;
-      if (filterMode === 'photos' && p.photos.length === 0) return false;
+      if (selectedActorIdSet && (!p.actorId || !selectedActorIdSet.has(p.actorId))) return false;
+      if (filterMode === 'new') {
+        const hasUnreadAlert = unreadAlertsByPostKey.has(`${p.actorId || ''}_${p.postId}`);
+        if (!p.isNew && !hasUnreadAlert) return false;
+      }
       return true;
     });
-  }, [posts, selectedActorId, filterMode]);
+  }, [posts, selectedActorIdSet, filterMode, unreadAlertsByPostKey]);
+
+  const newPostsCount = useMemo(
+    () =>
+      posts.filter(
+        (p) => p.isNew || unreadAlertsByPostKey.has(`${p.actorId || ''}_${p.postId}`)
+      ).length,
+    [posts, unreadAlertsByPostKey]
+  );
+
+  const unfilteredMatchingCount = useMemo(() => {
+    if (!selectedActorIdSet) return filteredPosts.length;
+    return filterMode === 'new' ? newPostsCount : posts.length;
+  }, [filteredPosts.length, filterMode, newPostsCount, posts.length, selectedActorIdSet]);
 
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -158,12 +349,12 @@ export function FeedView({
                   value={urlInput}
                   onChange={(e) => setUrlInput(e.target.value)}
                   placeholder="Paste weibo.com/u/... URL, UID, or actor name"
-                  className="flex-1 min-w-0 px-4 py-3 text-sm bg-[#1A1A1E] text-[#F4F4F5] placeholder-[#71717A] border border-[#2C2C33] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]/30 focus:border-[#DC2626]"
+                  className="flex-1 min-w-0 px-4 py-3 text-sm bg-[#1A1A1E] text-[#F4F4F5] placeholder-[#71717A] border border-[#2C2C33] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#9333EA]/30 focus:border-[#9333EA]"
                 />
                 <button
                   type="submit"
                   disabled={submitting || !urlInput.trim()}
-                  className="px-5 py-3 text-sm font-medium bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
+                  className="px-5 py-3 text-sm font-medium bg-[#9333EA] hover:bg-[#7E22CE] text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
                 >
                   <Plus className="w-4 h-4" />
                   {submitting ? 'Checking...' : 'Track & Check'}
@@ -174,7 +365,7 @@ export function FeedView({
                 <button
                   type="button"
                   onClick={onGoToDiscover}
-                  className="font-medium text-[#F4F4F5] underline underline-offset-4 hover:text-[#EF4444] cursor-pointer"
+                  className="font-medium text-[#F4F4F5] underline underline-offset-4 hover:text-[#C084FC] cursor-pointer"
                 >
                   Browse popular actors instead
                 </button>
@@ -225,28 +416,6 @@ export function FeedView({
   // Populated Feed View
   return (
     <div className="space-y-7">
-      {/* Compact Command Strip */}
-      <form
-        onSubmit={handleQuickAdd}
-        className="flex flex-col sm:flex-row gap-2.5 bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-3"
-      >
-        <input
-          type="text"
-          value={urlInput}
-          onChange={(e) => setUrlInput(e.target.value)}
-          placeholder="Add another actor: paste weibo.com/u/... URL, UID, or name"
-          className="flex-1 min-w-0 px-3.5 py-2 text-sm bg-transparent text-[#F4F4F5] placeholder-[#71717A] focus:outline-none"
-        />
-        <button
-          type="submit"
-          disabled={submitting || !urlInput.trim()}
-          className="px-4 py-2 text-sm font-medium bg-[#F4F4F5] hover:bg-white text-[#111113] rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-        >
-          <Plus className="w-4 h-4" />
-          {submitting ? 'Checking...' : 'Add & Check'}
-        </button>
-      </form>
-
       {/* 4-Column Unboxed Summary Metrics */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-6 border-b border-[#2C2C33] pb-6">
         <div className="space-y-1">
@@ -263,7 +432,7 @@ export function FeedView({
         </div>
         <div className="space-y-1">
           <div className="text-xs text-[#8E8E98]">Unread alerts</div>
-          <div className={`font-display text-3xl font-semibold font-mono-tabular ${unreadAlerts > 0 ? 'text-[#EF4444]' : 'text-[#F4F4F5]'}`}>
+          <div className={`font-display text-3xl font-semibold font-mono-tabular ${unreadAlerts > 0 ? 'text-[#C084FC]' : 'text-[#F4F4F5]'}`}>
             {unreadAlerts}
           </div>
         </div>
@@ -275,13 +444,29 @@ export function FeedView({
         </div>
       </section>
 
+      {undoBatch && (
+        <div
+          role="status"
+          className="sticky top-[108px] md:top-[76px] z-20 bg-[#232328] border border-[#3F3F46] rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-[#F4F4F5] shadow-lg"
+        >
+          <span>{undoBatch.label}</span>
+          <button
+            type="button"
+            onClick={handleUndoClear}
+            className="px-3 py-1.5 font-medium bg-[#F4F4F5] hover:bg-white text-[#111113] rounded-md flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Undo
+          </button>
+        </div>
+      )}
+
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-1 p-1 bg-[#1A1A1E] border border-[#2C2C33] rounded-lg">
           {([
             { id: 'all', label: 'All updates' },
             { id: 'new', label: 'New only' },
-            { id: 'photos', label: 'With photos' },
           ] as const).map((tab) => (
             <button
               key={tab.id}
@@ -300,15 +485,15 @@ export function FeedView({
 
         <div className="flex items-center gap-3">
           <select
-            value={selectedActorId}
+            value={selectValue}
             onChange={(e) => setSelectedActorId(e.target.value)}
             aria-label="Filter by actor"
             className="px-3 py-1.5 text-xs font-medium bg-[#1A1A1E] border border-[#2C2C33] rounded-lg text-[#F4F4F5] focus:outline-none cursor-pointer"
           >
             <option value="all">All actors</option>
-            {actors.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
+            {actorGroups.map((group) => (
+              <option key={group.primaryId} value={group.primaryId}>
+                {group.label}
               </option>
             ))}
           </select>
@@ -322,16 +507,73 @@ export function FeedView({
             <RefreshCw className={`w-3.5 h-3.5 ${checkingAll ? 'animate-spin' : ''}`} />
             Refresh
           </button>
+
+          {onClearAlerts && (alerts.length > 0 || newPostsCount > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (alerts.length > 0) {
+                  handleClearTargets(
+                    alerts,
+                    `Cleared ${alerts.length} alert${alerts.length === 1 ? '' : 's'}.`
+                  );
+                }
+                if (onClearAllNew && newPostsCount > 0) {
+                  onClearAllNew();
+                  if (alerts.length === 0) {
+                    onToast('Cleared new flags from feed.');
+                  }
+                }
+              }}
+              className="text-xs font-medium text-[#8E8E98] hover:text-[#F4F4F5] underline underline-offset-4 whitespace-nowrap cursor-pointer"
+            >
+              Clear alerts
+            </button>
+          )}
         </div>
       </div>
 
+      {selectedActorIdSet && filteredPosts.length > 0 && unfilteredMatchingCount > filteredPosts.length && (
+        <div className="bg-[#1A1A1E] border border-[#2C2C33] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#A1A1AA]">
+          <span>
+            Filtered to <span className="font-medium text-[#F4F4F5]">{selectedGroup?.label || 'one actor'}</span> —{' '}
+            {unfilteredMatchingCount - filteredPosts.length}{' '}
+            {filterMode === 'new' ? 'more new ' : 'more '}
+            post{unfilteredMatchingCount - filteredPosts.length === 1 ? '' : 's'} under other accounts.
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedActorId('all')}
+            className="font-medium text-[#F4F4F5] hover:text-[#C084FC] underline underline-offset-4 whitespace-nowrap cursor-pointer"
+          >
+            Show all actors
+          </button>
+        </div>
+      )}
+
       {/* Updates & Photo Gallery */}
       {filteredPosts.length === 0 ? (
-        <div className="bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-10 text-center space-y-2">
+        <div className="bg-[#1A1A1E] border border-[#2C2C33] rounded-xl p-10 text-center space-y-3">
           <h2 className="font-display text-xl font-semibold text-[#F4F4F5]">No matching posts yet</h2>
-          <p className="text-sm text-[#A1A1AA]">
-            Try switching filters or run a check to pull the latest public updates.
-          </p>
+          {selectedActorIdSet && unfilteredMatchingCount > 0 ? (
+            <>
+              <p className="text-sm text-[#A1A1AA]">
+                Filtered to {selectedGroup?.label || 'one actor'} — {unfilteredMatchingCount}{' '}
+                {filterMode === 'new' ? 'new ' : ''}post{unfilteredMatchingCount === 1 ? '' : 's'} available under other accounts.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSelectedActorId('all')}
+                className="px-4 py-2 text-xs font-medium bg-[#F4F4F5] hover:bg-white text-[#111113] rounded-lg transition-colors cursor-pointer"
+              >
+                Show all actors
+              </button>
+            </>
+          ) : (
+            <p className="text-sm text-[#A1A1AA]">
+              Try switching filters or run a check to pull the latest public updates.
+            </p>
+          )}
         </div>
       ) : (
         <div className="space-y-6">
@@ -342,6 +584,8 @@ export function FeedView({
             const displayName = actorRecord?.name || post.actorName;
             const showOriginalZh =
               actorRecord?.chineseName && actorRecord.chineseName !== displayName;
+            const postUnreadAlerts =
+              unreadAlertsByPostKey.get(`${post.actorId || ''}_${post.postId}`) || [];
             return (
             <article
               key={`${post.actorId || post.actorName}_${post.postId}`}
@@ -352,18 +596,32 @@ export function FeedView({
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#8E8E98]">
-                    <span className="font-display text-lg font-semibold text-[#F4F4F5]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!post.actorId) return;
+                        const match = actorGroups.find((g) => g.actorIds.includes(post.actorId!));
+                        const targetId = match ? match.primaryId : post.actorId;
+                        setSelectedActorId(selectValue === targetId ? 'all' : targetId);
+                      }}
+                      title={
+                        selectedGroup?.actorIds.includes(post.actorId || '')
+                          ? 'Show all actors'
+                          : 'Filter feed to this actor and studio'
+                      }
+                      className="font-display text-lg font-semibold text-[#F4F4F5] hover:text-[#C084FC] transition-colors text-left cursor-pointer"
+                    >
                       {displayName}
-                    </span>
+                    </button>
                     {showOriginalZh && (
                       <span className="text-xs text-[#8E8E98]">
                         {actorRecord.chineseName}
                       </span>
                     )}
-                    {post.isNew && (
+                    {(post.isNew || postUnreadAlerts.length > 0) && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="font-medium text-[#EF4444]">New</span>
+                        <span className="font-medium text-[#C084FC]">New</span>
                       </>
                     )}
                     <span aria-hidden="true">·</span>
@@ -379,6 +637,27 @@ export function FeedView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {((onClearAlerts && postUnreadAlerts.length > 0) ||
+                    (onClearNewPost && post.actorId && post.isNew)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (postUnreadAlerts.length > 0 && onClearAlerts) {
+                          handleClearTargets(
+                            postUnreadAlerts,
+                            `Cleared alert for ${displayName}.`
+                          );
+                        } else if (post.actorId && onClearNewPost) {
+                          onClearNewPost(post.actorId, post.postId);
+                          onToast(`Cleared new flag for ${displayName}.`);
+                        }
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium text-[#A1A1AA] hover:text-[#F4F4F5] border border-[#2C2C33] hover:bg-[#232328] rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Clear alert
+                    </button>
+                  )}
                   {(post.photos.length > 0 || isSafeHttpUrl(post.postUrl)) && (
                     <button
                       type="button"

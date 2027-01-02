@@ -243,7 +243,16 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void runSearch(query, category, { append: false, offset: 0, page: 1, existingUids: [] });
+    const isSpecific = query.trim().length > 0;
+    const nextSort = isSpecific ? 'default' : 'recent';
+    setSortMode(nextSort);
+    void runSearch(query, category, {
+      append: false,
+      offset: 0,
+      page: 1,
+      existingUids: [],
+      sort: nextSort,
+    });
   };
 
   const handleLoadMore = () => {
@@ -288,13 +297,13 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search actor, drama title, studio, or Chinese name..."
-              className="w-full pl-10 pr-4 py-2.5 text-sm bg-[#1A1A1E] text-[#F4F4F5] placeholder-[#71717A] border border-[#2C2C33] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#DC2626]/30 focus:border-[#DC2626]"
+              className="w-full pl-10 pr-4 py-2.5 text-sm bg-[#1A1A1E] text-[#F4F4F5] placeholder-[#71717A] border border-[#2C2C33] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#9333EA]/30 focus:border-[#9333EA]"
             />
           </div>
           <button
             type="submit"
             disabled={loading}
-            className="px-5 py-2.5 text-sm font-medium bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            className="px-5 py-2.5 text-sm font-medium bg-[#9333EA] hover:bg-[#7E22CE] text-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
             {loading ? 'Searching...' : 'Find Accounts'}
           </button>
@@ -309,7 +318,14 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
               onClick={() => {
                 setCategory(cat);
                 setQuery('');
-                void runSearch('', cat, { append: false, offset: 0, page: 1, existingUids: [] });
+                setSortMode('recent');
+                void runSearch('', cat, {
+                  append: false,
+                  offset: 0,
+                  page: 1,
+                  existingUids: [],
+                  sort: 'recent',
+                });
               }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 category === cat ? 'bg-[#2C2C33] text-[#F4F4F5]' : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
@@ -482,7 +498,7 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
                           type="button"
                           onClick={() => void translateSingle(item)}
                           disabled={isTranslating}
-                          className="mt-2 text-xs font-medium text-[#EF4444] hover:text-[#F87171] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                          className="mt-2 text-xs font-medium text-[#C084FC] hover:text-[#D8B4FE] inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                         >
                           <Languages className="w-3.5 h-3.5" />
                           {isTranslating ? 'Translating...' : 'Translate name'}
@@ -574,7 +590,7 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
                     href={c.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-[#A1A1AA] hover:text-[#EF4444] underline underline-offset-4 truncate max-w-[320px]"
+                    className="text-[#A1A1AA] hover:text-[#C084FC] underline underline-offset-4 truncate max-w-[320px]"
                   >
                     {c.title || c.url}
                   </a>
@@ -615,7 +631,7 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
                   Browse official C-drama Weibo feeds sorted by their latest photo updates, with one-tap English translation.
                 </p>
               </div>
-              <span className="text-xs font-medium text-[#EF4444] group-hover:underline underline-offset-4">
+              <span className="text-xs font-medium text-[#C084FC] group-hover:underline underline-offset-4">
                 Browse active shows
               </span>
             </div>
@@ -648,7 +664,7 @@ export function DiscoverView({ trackedActors, onTrackDiscovery, onToast }: Disco
                   Browse verified actor and studio pages ranked by who posted most recently, with magazine covers and shoots.
                 </p>
               </div>
-              <span className="text-xs font-medium text-[#EF4444] group-hover:underline underline-offset-4">
+              <span className="text-xs font-medium text-[#C084FC] group-hover:underline underline-offset-4">
                 Explore active studios
               </span>
             </div>

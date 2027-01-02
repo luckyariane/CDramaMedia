@@ -1722,19 +1722,82 @@ function isStudioNick(nick: string): boolean {
   return /工作室|official/i.test(nick);
 }
 
-function rankLiveUserHit(hit: LiveWeiboUserHit, intent: SearchIntent): number {
+const FAN_NOISE_NICK_RE =
+  /后援会|后援|粉丝团|粉丝站|粉丝|应援|反黑|打投|控评|数据站|个站|分站|前线|饭拍|站姐|搬运|图库|美图|壁纸|头像|剪辑|语录|小号|同款|周边|资讯站|资讯|安利|追星|饭圈|超话|微吧|补档|补给|资源|小窝|后花园|迷妹|影迷|剧迷|CP|cpf|饭制|打卡|科普|合集|日历|未来可期|站$|bot|fanclub|fansite|fanpage|fan\s|support|archive|updates|daily|pics|backup/i;
+
+const FAN_NOISE_NOTE_RE =
+  /后援会|官方粉丝|粉丝团|粉丝站|应援站|反黑站|数据站|控评|打投|饭拍|非官方|非本人|个站|站姐|搬运|不代表本人|fan\s*page|fan\s*account|unofficial|updates\s*account/i;
+
+function isLikelyFanOrNoiseAccount(hit: LiveWeiboUserHit, intent: SearchIntent): boolean {
+  if (/fan|后援|粉丝|超话/i.test(intent.raw)) return false;
+  if (hit.verifiedType === 'blue' && /工作室|官微|官博|官方微博/.test(hit.nick) && !/后援|粉丝|应援/.test(hit.nick)) {
+    return false;
+  }
+  if (FAN_NOISE_NICK_RE.test(hit.nick)) return true;
+  if (hit.verifiedType !== 'blue' && FAN_NOISE_NOTE_RE.test(hit.note || '')) return true;
+  return false;
+}
+
+function parseFollowersToNumber(text?: string): number {
+  if (!text) return 0;
+  const cleaned = text.trim().toUpperCase();
+  const num = parseFloat(cleaned.replace(/[^0-9.]/g, ''));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  if (cleaned.endsWith('B') || cleaned.includes('亿')) return num * 1e9;
+  if (cleaned.endsWith('M')) return num * 1e6;
+  if (cleaned.endsWith('K')) return num * 1e3;
+  if (cleaned.includes('万')) return num * 1e4;
+  return num;
+}
+
+function rankLiveUserHit(hit: LiveWeiboUserHit, intent: SearchIntent, resolvedZh = ''): number {
   let score = 0;
-  if (hit.verifiedType === 'blue') score += 45;
-  else if (hit.verifiedType === 'yellow') score += 20;
+  if (hit.verifiedType === 'blue') score += 55;
+  else if (hit.verifiedType === 'yellow') score += 28;
+  else score -= 45;
+
+  if (isLikelyFanOrNoiseAccount(hit, intent)) {
+    score -= 140;
+  }
+
+  const nickClean = hit.nick.replace(/[\s·\-_]+/g, '').toLowerCase();
+  const targetZh = (resolvedZh || (HAS_CJK_REGEX.test(intent.coreName) ? intent.coreName : '')).replace(/\s+/g, '');
+  const targetEn = intent.normalizedCore.replace(/\s+/g, '');
+
+  if (targetZh) {
+    if (hit.nick === targetZh) score += 180;
+    else if (
+      hit.nick === `${targetZh}工作室` ||
+      hit.nick === `${targetZh}官方工作室` ||
+      hit.nick === `${targetZh}官微` ||
+      hit.nick === `${targetZh}官博` ||
+      hit.nick === `电视剧${targetZh}` ||
+      hit.nick === `电影${targetZh}`
+    ) {
+      score += 170;
+    } else if (hit.nick.includes(targetZh)) {
+      score += hit.nick.length <= targetZh.length + 6 ? 80 : 35;
+    } else {
+      score -= 55;
+    }
+  } else if (targetEn && targetEn.length >= 2) {
+    if (nickClean === targetEn) score += 160;
+    else if (nickClean.includes(targetEn)) score += 60;
+  }
 
   if (intent.wantsShow) {
-    if (isOfficialShowNick(hit.nick)) score += 60;
-    if (hit.verifiedType === 'blue' && isOfficialShowNick(hit.nick)) score += 30;
-    if (/漫画|小说|动漫|游戏|粉丝|后援会/.test(hit.nick)) score -= 35;
+    if (isOfficialShowNick(hit.nick)) score += 65;
+    if (hit.verifiedType === 'blue' && isOfficialShowNick(hit.nick)) score += 35;
+    if (/漫画|小说|动漫|游戏|粉丝|后援会/.test(hit.nick)) score -= 45;
   } else if (intent.wantsStudio) {
-    if (isStudioNick(hit.nick)) score += 60;
+    if (isStudioNick(hit.nick)) score += 65;
   } else {
-    if (hit.verifiedType === 'blue' && isOfficialShowNick(hit.nick)) score += 25;
+    if (hit.verifiedType === 'blue' && isOfficialShowNick(hit.nick)) score += 20;
+  }
+
+  const followers = parseFollowersToNumber(hit.followersText);
+  if (followers > 0) {
+    score += Math.min(35, Math.log10(followers + 1) * 4.5);
   }
 
   return score;
@@ -1762,8 +1825,10 @@ async function smartSearchWeiboUsers(
     }
   };
 
+  let resolvedZh = '';
   if (HAS_CJK_REGEX.test(intent.raw)) {
     const coreZh = intent.coreName || intent.raw;
+    resolvedZh = coreZh;
     if (intent.wantsStudio) {
       pushUnique(`${coreZh}工作室`, true);
       pushUnique(`${coreZh}工作室`);
@@ -1778,6 +1843,7 @@ async function smartSearchWeiboUsers(
   } else {
     const zhName = await resolveChineseNameViaWikipedia(intent.coreName, intent.wantsShow);
     if (zhName) {
+      resolvedZh = zhName;
       if (intent.wantsStudio) {
         pushUnique(`${zhName}工作室`, true);
         pushUnique(`${zhName}工作室`);
@@ -1833,8 +1899,26 @@ async function smartSearchWeiboUsers(
     }
   }
 
-  collected.sort((a, b) => rankLiveUserHit(b, intent) - rankLiveUserHit(a, intent));
-  return collected.slice(0, 20);
+  // Filter out obvious fan/bot/noise accounts and prefer verified accounts for specific searches
+  const withoutFans = collected.filter((h) => !isLikelyFanOrNoiseAccount(h, intent));
+  const pool = withoutFans.length > 0 ? withoutFans : collected;
+  const verifiedOnly = pool.filter((h) => h.verifiedType !== 'none');
+  const filteredPool = verifiedOnly.length > 0 ? verifiedOnly : pool;
+
+  filteredPool.sort((a, b) => rankLiveUserHit(b, intent, resolvedZh) - rankLiveUserHit(a, intent, resolvedZh));
+
+  // If we have exact target-name matches, prioritize them instead of flooding with unrelated accounts
+  if (resolvedZh) {
+    const targetClean = resolvedZh.replace(/\s+/g, '');
+    const exactOrRelated = filteredPool.filter(
+      (h) => h.nick.includes(targetClean) || VERIFIED_ACTORS.some((a) => a.weiboUid === h.uid)
+    );
+    if (exactOrRelated.length > 0) {
+      return exactOrRelated.slice(0, 12);
+    }
+  }
+
+  return filteredPool.slice(0, 12);
 }
 
 const CATEGORY_LIVE_EXPLORE_QUERIES: Record<string, Array<{ q: string; orgOnly: boolean }>> = {
@@ -2666,10 +2750,25 @@ Do NOT invent fake URLs or image URLs.`,
 
       // Specific search (actor, studio, or show title): query s.weibo.com/user live!
       const liveUsers = await smartSearchWeiboUsers(query, page, category);
-      await mapLiveHits(liveUsers);
+      // Avoid dumping fan accounts or low-follower noise below already-matched curated official pages
+      const curatedCount = combined.length;
+      const curatedHasShow = combined.some((c) => c.category === 'Official Shows');
+      const qualityLiveUsers =
+        curatedCount > 0
+          ? liveUsers.filter((u) => {
+              if (u.verifiedType === 'none' || isLikelyFanOrNoiseAccount(u, intent)) return false;
+              const followers = parseFollowersToNumber(u.followersText);
+              // When the curated list already matched the exact show, only keep other verified official show/org accounts matching it
+              if (intent.wantsShow || (curatedHasShow && combined.length === 1)) {
+                return u.verifiedType === 'blue' && isOfficialShowNick(u.nick);
+              }
+              return u.verifiedType === 'blue' || followers >= 100_000;
+            })
+          : liveUsers;
+      await mapLiveHits(qualityLiveUsers);
 
       nextPage = page + 1;
-      hasMore = liveUsers.length >= 12 && page < 5;
+      hasMore = qualityLiveUsers.length >= 8 && page < 3;
     } else {
       // For recent sort on curated categories with <= 25 items (like Official Shows), rank the full curated pool by live last-post date!
       let orderedCurated = allCuratedMatches;
@@ -2874,7 +2973,7 @@ Do NOT invent fake URLs or image URLs.`,
   }
 
   app.listen(PORT, HOST, () => {
-    console.log(`CDrama Media Lens server listening on http://${HOST}:${PORT}`);
+    console.log(`Arium server listening on http://${HOST}:${PORT}`);
   });
 }
 
